@@ -1,4 +1,7 @@
-//! Shared core for maestro: state storage used by both the CLI and the TUI.
+//! Shared core for maestro, used by both the CLI and the TUI: state storage
+//! and loopback address management.
+
+pub mod loopback;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
