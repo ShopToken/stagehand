@@ -1,65 +1,23 @@
-use std::path::PathBuf;
+use anyhow::Result;
+use clap::Parser;
+use maestro::Store;
 
-use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
-use rusqlite::Connection;
+mod cli;
+mod tui;
 
-#[derive(Parser)]
-#[command(version, about)]
-struct Cli {
-    /// Path to the SQLite database file
-    #[arg(long, env = "MAESTRO_DB", default_value = "maestro.db")]
-    db: PathBuf,
-
-    #[command(subcommand)]
-    command: Command,
-}
-
-#[derive(Subcommand)]
-enum Command {
-    /// Add a note
-    Add { text: String },
-    /// List all notes
-    List,
-}
-
-fn open(path: &PathBuf) -> Result<Connection> {
-    let conn = Connection::open(path)
-        .with_context(|| format!("opening database {}", path.display()))?;
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS notes (
-            id         INTEGER PRIMARY KEY,
-            text       TEXT NOT NULL,
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );",
-    )?;
-    Ok(conn)
-}
+use cli::{Cli, Command};
 
 fn main() -> Result<()> {
-    let cli = Cli::parse();
-    let conn = open(&cli.db)?;
+    let args = Cli::parse();
+    let db = match args.db {
+        Some(path) => path,
+        None => Store::default_path()?,
+    };
+    let store = Store::open(&db)?;
 
-    match cli.command {
-        Command::Add { text } => {
-            conn.execute("INSERT INTO notes (text) VALUES (?1)", [&text])?;
-            println!("added note {}", conn.last_insert_rowid());
-        }
-        Command::List => {
-            let mut stmt = conn.prepare("SELECT id, text, created_at FROM notes ORDER BY id")?;
-            let rows = stmt.query_map([], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?;
-            for row in rows {
-                let (id, text, created_at) = row?;
-                println!("{id}\t{created_at}\t{text}");
-            }
-        }
+    match args.command {
+        Command::Add { text } => cli::add(&store, &text),
+        Command::List => cli::list(&store),
+        Command::Tui => tui::run(&store),
     }
-
-    Ok(())
 }

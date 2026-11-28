@@ -6,4 +6,8 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
+ratatui = "0.30.2"
 rusqlite = "0.43.0"
+
+[dev-dependencies]
+tempfile = "3.27.0"
