@@ -23,5 +23,6 @@ fn main() -> Result<()> {
         Command::Setup { remove } => cli::setup(remove),
         Command::Config { command } => cli::config(&open_store()?, command),
         Command::Service { command } => cli::service(&open_store()?, command),
+        Command::Deployment { command } => cli::deployment(&open_store()?, command),
     }
 }

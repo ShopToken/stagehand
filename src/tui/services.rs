@@ -4,18 +4,17 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use maestro::Store;
-use maestro::service::{self, Saved, Service, ServiceUpdate};
+use maestro::service::{self, Service, ServiceUpdate};
+use maestro::{Saved, Store};
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent},
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
-    text::{Line, Span},
+    text::Line,
     widgets::{Block, List, ListItem, ListState, Paragraph},
 };
 
-use super::{Action, draw_footer, edit_buffer, keep_selection_valid, selected_style};
+use super::{Action, draw_footer, edit_buffer, field_line, keep_selection_valid, selected_style};
 
 /// The editable fields, in display order.
 const FIELDS: [&str; 5] = ["repo", "deps start", "start", "stop", "deps stop"];
@@ -254,19 +253,6 @@ impl ServicesScreen {
     }
 }
 
-fn field_line<'a>(label: &'a str, value: &'a str, focused: bool) -> Line<'a> {
-    let label_style = if focused {
-        selected_style()
-    } else {
-        Style::new().add_modifier(Modifier::DIM)
-    };
-    Line::from(vec![
-        Span::styled(format!("{label:<LABEL_WIDTH$}"), label_style),
-        Span::raw(" "),
-        Span::raw(value),
-    ])
-}
-
 /// Read-only view of the selected service.
 fn draw_detail(frame: &mut Frame, area: Rect, service: Option<&Service>) {
     let Some(service) = service else {
@@ -278,7 +264,14 @@ fn draw_detail(frame: &mut Frame, area: Rect, service: Option<&Service>) {
     let lines: Vec<Line> = FIELDS
         .iter()
         .zip(&values)
-        .map(|(label, value)| field_line(label, if value.is_empty() { "-" } else { value }, false))
+        .map(|(label, value)| {
+            field_line(
+                label,
+                if value.is_empty() { "-" } else { value },
+                false,
+                LABEL_WIDTH,
+            )
+        })
         .collect();
     let block = Block::bordered().title(format!(" {} ", service.name));
     frame.render_widget(Paragraph::new(lines).block(block), area);
@@ -289,7 +282,7 @@ fn draw_form(frame: &mut Frame, area: Rect, form: &Form) {
         .iter()
         .zip(&form.values)
         .enumerate()
-        .map(|(index, (label, value))| field_line(label, value, index == form.focus))
+        .map(|(index, (label, value))| field_line(label, value, index == form.focus, LABEL_WIDTH))
         .collect();
     let title = if form.creating {
         format!(" new service {} ", form.name)

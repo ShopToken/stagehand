@@ -1,7 +1,8 @@
 //! Terminal UI shell: the event loop, and the home menu that opens the
-//! services (`s`) and config (`c`) screens.
+//! deployments (`d`), services (`s`) and config (`c`) screens.
 
 mod config;
+mod deployments;
 mod services;
 
 use std::time::Duration;
@@ -13,7 +14,7 @@ use ratatui::{
     crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     layout::Rect,
     style::{Modifier, Style},
-    text::Line,
+    text::{Line, Span},
     widgets::{Block, List, ListItem, ListState, Paragraph},
 };
 
@@ -60,17 +61,19 @@ enum Action {
 enum Screen {
     Home,
     Config,
+    Deployments,
     Services,
 }
 
 /// The home menu: label, shortcut key, and what it opens.
-const MENU: [(&str, char); 2] = [("Services", 's'), ("Config", 'c')];
+const MENU: [(&str, char); 3] = [("Deployments", 'd'), ("Services", 's'), ("Config", 'c')];
 
 struct App<'a> {
     store: &'a Store,
     screen: Screen,
     menu_state: ListState,
     config: config::ConfigScreen,
+    deployments: deployments::DeploymentsScreen,
     services: services::ServicesScreen,
 }
 
@@ -81,12 +84,14 @@ impl<'a> App<'a> {
             screen: Screen::Home,
             menu_state: ListState::default().with_selected(Some(0)),
             config: config::ConfigScreen::default(),
+            deployments: deployments::DeploymentsScreen::default(),
             services: services::ServicesScreen::default(),
         }
     }
 
     fn refresh(&mut self) -> Result<()> {
         self.config.refresh(self.store)?;
+        self.deployments.refresh(self.store)?;
         self.services.refresh(self.store)?;
         Ok(())
     }
@@ -111,6 +116,7 @@ impl<'a> App<'a> {
                 Action::Stay
             }
             Screen::Config => self.config.handle_key(self.store, key),
+            Screen::Deployments => self.deployments.handle_key(self.store, key),
             Screen::Services => self.services.handle_key(self.store, key),
         };
         if let Action::Back = action {
@@ -122,6 +128,10 @@ impl<'a> App<'a> {
     /// Open the screen with this menu shortcut, if there is one.
     fn open(&mut self, shortcut: char) {
         match shortcut {
+            'd' => {
+                self.deployments.open();
+                self.screen = Screen::Deployments;
+            }
             's' => {
                 self.services.open();
                 self.screen = Screen::Services;
@@ -138,6 +148,7 @@ impl<'a> App<'a> {
         match self.screen {
             Screen::Home => self.draw_home(frame),
             Screen::Config => self.config.draw(frame),
+            Screen::Deployments => self.deployments.draw(frame),
             Screen::Services => self.services.draw(frame),
         }
     }
@@ -192,4 +203,19 @@ fn draw_footer(frame: &mut Frame, area: Rect, title: &str, text: &str, typing: b
         Paragraph::new(text).block(Block::bordered().title(title)),
         area,
     );
+}
+
+/// One `label value` row of a detail pane or form, with the label padded to
+/// `width`. The focused row of a form has its label highlighted.
+fn field_line<'a>(label: &'a str, value: &'a str, focused: bool, width: usize) -> Line<'a> {
+    let label_style = if focused {
+        selected_style()
+    } else {
+        Style::new().add_modifier(Modifier::DIM)
+    };
+    Line::from(vec![
+        Span::styled(format!("{label:<width$}"), label_style),
+        Span::raw(" "),
+        Span::raw(value),
+    ])
 }

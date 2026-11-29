@@ -1,13 +1,15 @@
 //! Command-line interface: argument definitions and the non-interactive
 //! command handlers.
 
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
-use maestro::Store;
+use maestro::deployment::DeploymentUpdate;
 use maestro::loopback::{self, Outcome};
-use maestro::service::{Saved, ServiceUpdate};
+use maestro::service::ServiceUpdate;
+use maestro::{Saved, Store};
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -41,6 +43,42 @@ pub enum Command {
         #[command(subcommand)]
         command: ServiceCommand,
     },
+    /// Manage deployments: sets of the services on their own address
+    Deployment {
+        #[command(subcommand)]
+        command: DeploymentCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum DeploymentCommand {
+    /// Print one deployment's address, status and branches
+    Get { name: String },
+    /// Create a deployment, or change the given settings of an existing one
+    Set {
+        name: String,
+        /// Loopback address to use, from 127.42.0.1-10 [default for a new
+        /// deployment: the first free one]
+        #[arg(long)]
+        ip: Option<Ipv4Addr>,
+        /// Deploy SERVICE from BRANCH; repeat for several services. An empty
+        /// BRANCH goes back to the default, main
+        #[arg(long, value_name = "SERVICE=BRANCH", value_parser = parse_service_branch)]
+        branch: Vec<(String, String)>,
+    },
+    /// List every deployment
+    List,
+    /// Delete a deployment, freeing its name and address
+    Delete { name: String },
+}
+
+fn parse_service_branch(text: &str) -> Result<(String, String), String> {
+    match text.split_once('=') {
+        Some((service, branch)) if !service.is_empty() => {
+            Ok((service.to_string(), branch.to_string()))
+        }
+        _ => Err("expected SERVICE=BRANCH".to_string()),
+    }
 }
 
 #[derive(Subcommand)]
@@ -171,6 +209,57 @@ pub fn service(store: &Store, command: ServiceCommand) -> Result<()> {
         ServiceCommand::Delete { name } => {
             if !store.service_delete(&name)? {
                 bail!("no service named `{name}`");
+            }
+            println!("deleted {name}");
+        }
+    }
+    Ok(())
+}
+
+pub fn deployment(store: &Store, command: DeploymentCommand) -> Result<()> {
+    match command {
+        DeploymentCommand::Get { name } => {
+            let Some(deployment) = store.deployment_get(&name)? else {
+                bail!("no deployment named `{name}`");
+            };
+            println!("name\t{}", deployment.name);
+            println!("ip\t{}", deployment.ip);
+            println!("status\t{}", deployment.status);
+            // Every service has a branch, recorded or not.
+            for service in store.service_list()? {
+                let tag = if deployment.branches.contains_key(&service.name) {
+                    ""
+                } else {
+                    "\t(default)"
+                };
+                let branch = deployment.branch(&service.name);
+                println!("branch\t{}\t{branch}{tag}", service.name);
+            }
+        }
+        DeploymentCommand::Set { name, ip, branch } => {
+            let update = DeploymentUpdate {
+                ip,
+                branches: branch,
+            };
+            let saved = store.deployment_set(&name, &update)?;
+            let ip = store.deployment_get(&name)?.map(|deployment| deployment.ip);
+            match (saved, ip) {
+                (Saved::Created, Some(ip)) => println!("created {name} on {ip}"),
+                (Saved::Created, None) => println!("created {name}"),
+                (Saved::Updated, _) => println!("updated {name}"),
+            }
+        }
+        DeploymentCommand::List => {
+            for deployment in store.deployment_list()? {
+                println!(
+                    "{}\t{}\t{}",
+                    deployment.name, deployment.ip, deployment.status
+                );
+            }
+        }
+        DeploymentCommand::Delete { name } => {
+            if !store.deployment_delete(&name)? {
+                bail!("no deployment named `{name}`");
             }
             println!("deleted {name}");
         }

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use rusqlite::{OptionalExtension, Row, params};
 
-use crate::Store;
+use crate::{Saved, Store};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Service {
@@ -34,13 +34,6 @@ pub struct ServiceUpdate {
     pub start: Option<String>,
     pub stop: Option<String>,
     pub deps_stop: Option<String>,
-}
-
-/// What [`Store::service_set`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Saved {
-    Created,
-    Updated,
 }
 
 /// Names must be non-empty and contain no whitespace.

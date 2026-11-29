@@ -2,6 +2,7 @@
 //! and loopback address management.
 
 pub mod config;
+pub mod deployment;
 pub mod loopback;
 pub mod service;
 
@@ -37,9 +38,24 @@ const MIGRATIONS: &[&str] = &[
         stop       TEXT,
         deps_stop  TEXT
     );",
+    // 5: deployments, and the branch each one records per service
+    "CREATE TABLE deployments (
+        name   TEXT PRIMARY KEY NOT NULL,
+        ip     TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL DEFAULT 'stopped' CHECK (status IN ('running', 'stopped'))
+    );
+    CREATE TABLE deployment_branches (
+        deployment TEXT NOT NULL REFERENCES deployments (name) ON DELETE CASCADE,
+        service    TEXT NOT NULL REFERENCES services (name) ON DELETE CASCADE,
+        branch     TEXT NOT NULL,
+        PRIMARY KEY (deployment, service)
+    );",
+    // 6: the built-in default deployment, on localhost
+    "INSERT INTO deployments (name, ip) VALUES ('default', '127.0.0.1')
+     ON CONFLICT (name) DO UPDATE SET ip = excluded.ip;",
 ];
 
-/// Names of stored things (config values, services) must be non-empty and
+/// Names of stored things (config values, services, deployments) must be non-empty and
 /// contain no whitespace. `what` names the kind of thing in the error.
 pub(crate) fn validate_name(what: &str, name: &str) -> Result<()> {
     if name.is_empty() {
@@ -49,6 +65,13 @@ pub(crate) fn validate_name(what: &str, name: &str) -> Result<()> {
         bail!("{what} `{name}` can't contain whitespace");
     }
     Ok(())
+}
+
+/// What a `*_set` operation did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Saved {
+    Created,
+    Updated,
 }
 
 /// How long a connection waits on another process's write lock before failing.
@@ -135,6 +158,7 @@ mod tests {
         assert!(path.exists());
         assert!(table_exists(&store, "config")?);
         assert!(table_exists(&store, "services")?);
+        assert!(table_exists(&store, "deployments")?);
         assert!(!table_exists(&store, "notes")?);
         Ok(())
     }
