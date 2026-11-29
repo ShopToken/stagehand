@@ -14,7 +14,7 @@ use rusqlite::{Connection, TransactionBehavior};
 /// number of migrations already applied, so only ever append to this list;
 /// never edit or reorder an entry that has shipped.
 const MIGRATIONS: &[&str] = &[
-    // 1: notes
+    // 1: notes, a starter example (dropped again in 3)
     "CREATE TABLE IF NOT EXISTS notes (
         id         INTEGER PRIMARY KEY,
         text       TEXT NOT NULL,
@@ -25,17 +25,12 @@ const MIGRATIONS: &[&str] = &[
         name  TEXT PRIMARY KEY NOT NULL,
         value TEXT NOT NULL
     );",
+    // 3: remove notes
+    "DROP TABLE notes;",
 ];
 
 /// How long a connection waits on another process's write lock before failing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Note {
-    pub id: i64,
-    pub text: String,
-    pub created_at: String,
-}
 
 /// Handle to maestro's state database.
 pub struct Store {
@@ -69,30 +64,6 @@ impl Store {
         migrate(&mut conn).with_context(|| format!("migrating database {}", path.display()))?;
         Ok(Self { conn })
     }
-
-    /// Add a note and return its id.
-    pub fn add_note(&self, text: &str) -> Result<i64> {
-        self.conn
-            .execute("INSERT INTO notes (text) VALUES (?1)", [text])?;
-        Ok(self.conn.last_insert_rowid())
-    }
-
-    /// All notes, oldest first.
-    pub fn list_notes(&self) -> Result<Vec<Note>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, text, created_at FROM notes ORDER BY id")?;
-        let notes = stmt
-            .query_map([], |row| {
-                Ok(Note {
-                    id: row.get(0)?,
-                    text: row.get(1)?,
-                    created_at: row.get(2)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(notes)
-    }
 }
 
 fn migrate(conn: &mut Connection) -> Result<()> {
@@ -123,18 +94,25 @@ fn migrate(conn: &mut Connection) -> Result<()> {
 mod tests {
     use super::*;
 
+    fn table_exists(store: &Store, table: &str) -> Result<bool> {
+        let count: i64 = store.conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
     #[test]
-    fn creates_parent_directory_and_round_trips_notes() -> Result<()> {
+    fn creates_the_parent_directory_and_the_schema() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("nested").join("maestro.db");
 
         let store = Store::open(&path)?;
-        let id = store.add_note("hello")?;
-        let notes = store.list_notes()?;
 
-        assert_eq!(notes.len(), 1);
-        assert_eq!(notes[0].id, id);
-        assert_eq!(notes[0].text, "hello");
+        assert!(path.exists());
+        assert!(table_exists(&store, "config")?);
+        assert!(!table_exists(&store, "notes")?);
         Ok(())
     }
 
@@ -143,10 +121,10 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("maestro.db");
 
-        Store::open(&path)?.add_note("kept")?;
+        Store::open(&path)?.config_set("kept", "yes")?;
         let store = Store::open(&path)?;
 
-        assert_eq!(store.list_notes()?.len(), 1);
+        assert_eq!(store.config_get("kept")?.as_deref(), Some("yes"));
         let version: i64 = store
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -163,7 +141,8 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("maestro.db");
 
-        // A database as the first release left it: migration 1 only.
+        // A database as the first version left it: migration 1 only, with a
+        // note in it.
         let conn = Connection::open(&path)?;
         conn.execute_batch(MIGRATIONS[0])?;
         conn.execute("INSERT INTO notes (text) VALUES ('old')", [])?;
@@ -171,7 +150,7 @@ mod tests {
         drop(conn);
 
         let store = Store::open(&path)?;
-        assert_eq!(store.list_notes()?.len(), 1);
+        assert!(!table_exists(&store, "notes")?);
         store.config_set("custom", "value")?;
         assert_eq!(store.config_get("custom")?.as_deref(), Some("value"));
         Ok(())
@@ -184,10 +163,11 @@ mod tests {
 
         let a = Store::open(&path)?;
         let b = Store::open(&path)?;
-        a.add_note("from a")?;
-        b.add_note("from b")?;
+        a.config_set("from-a", "1")?;
+        b.config_set("from-b", "2")?;
 
-        assert_eq!(a.list_notes()?.len(), 2);
+        assert_eq!(a.config_get("from-b")?.as_deref(), Some("2"));
+        assert_eq!(b.config_get("from-a")?.as_deref(), Some("1"));
         Ok(())
     }
 

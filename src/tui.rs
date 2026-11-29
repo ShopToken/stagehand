@@ -1,11 +1,11 @@
-//! Terminal UI: a notes list, and a config screen (`c`) to view, add, edit
+//! Terminal UI: a home menu, and a config screen (`c`) to view, add, edit
 //! and delete configuration values.
 
 use std::time::Duration;
 
 use anyhow::Result;
+use maestro::Store;
 use maestro::config::{self, ConfigEntry};
-use maestro::{Note, Store};
 use ratatui::{
     DefaultTerminal, Frame,
     crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
@@ -49,9 +49,12 @@ fn event_loop(terminal: &mut DefaultTerminal, store: &Store) -> Result<()> {
 }
 
 enum Screen {
-    Notes,
+    Home,
     Config,
 }
+
+/// The home menu: label and shortcut key of each screen it opens.
+const MENU: [(&str, char); 1] = [("Config", 'c')];
 
 /// What the config screen is currently doing.
 enum Mode {
@@ -70,8 +73,7 @@ enum Mode {
 struct App<'a> {
     store: &'a Store,
     screen: Screen,
-    notes: Vec<Note>,
-    notes_state: ListState,
+    menu_state: ListState,
     entries: Vec<ConfigEntry>,
     config_state: ListState,
     mode: Mode,
@@ -83,9 +85,8 @@ impl<'a> App<'a> {
     fn new(store: &'a Store) -> Self {
         Self {
             store,
-            screen: Screen::Notes,
-            notes: Vec::new(),
-            notes_state: ListState::default(),
+            screen: Screen::Home,
+            menu_state: ListState::default().with_selected(Some(0)),
             entries: Vec::new(),
             config_state: ListState::default(),
             mode: Mode::Browse,
@@ -94,9 +95,7 @@ impl<'a> App<'a> {
     }
 
     fn refresh(&mut self) -> Result<()> {
-        self.notes = self.store.list_notes()?;
         self.entries = self.store.config_list()?;
-        keep_selection_valid(&mut self.notes_state, self.notes.len());
         keep_selection_valid(&mut self.config_state, self.entries.len());
         Ok(())
     }
@@ -104,19 +103,30 @@ impl<'a> App<'a> {
     /// Returns true when the app should quit.
     fn handle_key(&mut self, key: KeyEvent) -> bool {
         match self.screen {
-            Screen::Notes => match key.code {
+            Screen::Home => match key.code {
                 KeyCode::Char('q') | KeyCode::Esc => return true,
-                KeyCode::Char('c') => {
-                    self.screen = Screen::Config;
-                    self.message = None;
+                KeyCode::Down | KeyCode::Char('j') => self.menu_state.select_next(),
+                KeyCode::Up | KeyCode::Char('k') => self.menu_state.select_previous(),
+                KeyCode::Enter => {
+                    let selected = self.menu_state.selected().and_then(|i| MENU.get(i));
+                    if let Some((_, shortcut)) = selected {
+                        self.open(*shortcut);
+                    }
                 }
-                KeyCode::Down | KeyCode::Char('j') => self.notes_state.select_next(),
-                KeyCode::Up | KeyCode::Char('k') => self.notes_state.select_previous(),
+                KeyCode::Char(shortcut) => self.open(shortcut),
                 _ => {}
             },
             Screen::Config => self.handle_config_key(key),
         }
         false
+    }
+
+    /// Open the screen with this menu shortcut, if there is one.
+    fn open(&mut self, shortcut: char) {
+        if shortcut == 'c' {
+            self.screen = Screen::Config;
+            self.message = None;
+        }
     }
 
     fn handle_config_key(&mut self, key: KeyEvent) {
@@ -176,7 +186,7 @@ impl<'a> App<'a> {
             .and_then(|index| self.entries.get(index))
             .cloned();
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::Notes,
+            KeyCode::Esc | KeyCode::Char('q') => self.screen = Screen::Home,
             KeyCode::Down | KeyCode::Char('j') => self.config_state.select_next(),
             KeyCode::Up | KeyCode::Char('k') => self.config_state.select_previous(),
             KeyCode::Char('a') => {
@@ -217,26 +227,23 @@ impl<'a> App<'a> {
 
     fn draw(&mut self, frame: &mut Frame) {
         match self.screen {
-            Screen::Notes => self.draw_notes(frame),
+            Screen::Home => self.draw_home(frame),
             Screen::Config => self.draw_config(frame),
         }
     }
 
-    fn draw_notes(&mut self, frame: &mut Frame) {
-        let items = self.notes.iter().map(|note| {
-            ListItem::new(format!(
-                "{:>4}  {}  {}",
-                note.id, note.created_at, note.text
-            ))
-        });
+    fn draw_home(&mut self, frame: &mut Frame) {
+        let items = MENU
+            .iter()
+            .map(|(label, shortcut)| ListItem::new(format!("{shortcut}  {label}")));
         let list = List::new(items)
             .block(
                 Block::bordered()
-                    .title(" maestro notes ")
-                    .title_bottom(" ↑/↓ move · c config · q quit "),
+                    .title(" maestro ")
+                    .title_bottom(" ↑/↓ move · enter open · q quit "),
             )
             .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
-        frame.render_stateful_widget(list, frame.area(), &mut self.notes_state);
+        frame.render_stateful_widget(list, frame.area(), &mut self.menu_state);
     }
 
     fn draw_config(&mut self, frame: &mut Frame) {
