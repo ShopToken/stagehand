@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use rusqlite::OptionalExtension;
 
 use crate::Store;
@@ -37,13 +37,7 @@ pub fn default_value(name: &str) -> Option<&'static str> {
 
 /// Names must be non-empty and contain no whitespace.
 pub fn validate_name(name: &str) -> Result<()> {
-    if name.is_empty() {
-        bail!("config name can't be empty");
-    }
-    if name.chars().any(char::is_whitespace) {
-        bail!("config name `{name}` can't contain whitespace");
-    }
-    Ok(())
+    crate::validate_name("config name", name)
 }
 
 impl Store {

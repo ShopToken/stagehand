@@ -7,6 +7,7 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use maestro::Store;
 use maestro::loopback::{self, Outcome};
+use maestro::service::{Saved, ServiceUpdate};
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -35,6 +36,40 @@ pub enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
+    /// Manage the services maestro runs
+    Service {
+        #[command(subcommand)]
+        command: ServiceCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ServiceCommand {
+    /// Print one service's settings
+    Get { name: String },
+    /// Create a service, or change the given settings of an existing one
+    Set {
+        name: String,
+        /// Path to the root of the service's git repository (required for a new service)
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Command that starts the service's dependencies; "" clears it
+        #[arg(long, allow_hyphen_values = true)]
+        deps_start: Option<String>,
+        /// Command that starts the service (required for a new service)
+        #[arg(long, allow_hyphen_values = true)]
+        start: Option<String>,
+        /// Command that stops the service; "" clears it
+        #[arg(long, allow_hyphen_values = true)]
+        stop: Option<String>,
+        /// Command that stops the service's dependencies; "" clears it
+        #[arg(long, allow_hyphen_values = true)]
+        deps_stop: Option<String>,
+    },
+    /// List every service
+    List,
+    /// Delete a service
+    Delete { name: String },
 }
 
 #[derive(Subcommand)]
@@ -89,6 +124,55 @@ pub fn config(store: &Store, command: ConfigCommand) -> Result<()> {
                 (false, Some(_)) => println!("{name} is already at its default"),
                 (false, None) => bail!("no config value named `{name}`"),
             }
+        }
+    }
+    Ok(())
+}
+
+pub fn service(store: &Store, command: ServiceCommand) -> Result<()> {
+    match command {
+        ServiceCommand::Get { name } => {
+            let Some(service) = store.service_get(&name)? else {
+                bail!("no service named `{name}`");
+            };
+            let optional = |command: Option<String>| command.unwrap_or_else(|| "-".to_string());
+            println!("name\t{}", service.name);
+            println!("repo\t{}", service.repo.display());
+            println!("deps-start\t{}", optional(service.deps_start));
+            println!("start\t{}", service.start);
+            println!("stop\t{}", optional(service.stop));
+            println!("deps-stop\t{}", optional(service.deps_stop));
+        }
+        ServiceCommand::Set {
+            name,
+            repo,
+            deps_start,
+            start,
+            stop,
+            deps_stop,
+        } => {
+            let update = ServiceUpdate {
+                repo,
+                deps_start,
+                start,
+                stop,
+                deps_stop,
+            };
+            match store.service_set(&name, &update)? {
+                Saved::Created => println!("created {name}"),
+                Saved::Updated => println!("updated {name}"),
+            }
+        }
+        ServiceCommand::List => {
+            for service in store.service_list()? {
+                println!("{}\t{}", service.name, service.repo.display());
+            }
+        }
+        ServiceCommand::Delete { name } => {
+            if !store.service_delete(&name)? {
+                bail!("no service named `{name}`");
+            }
+            println!("deleted {name}");
         }
     }
     Ok(())

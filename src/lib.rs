@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod loopback;
+pub mod service;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -27,7 +28,28 @@ const MIGRATIONS: &[&str] = &[
     );",
     // 3: remove notes
     "DROP TABLE notes;",
+    // 4: services
+    "CREATE TABLE services (
+        name       TEXT PRIMARY KEY NOT NULL,
+        repo       TEXT NOT NULL,
+        deps_start TEXT,
+        start      TEXT NOT NULL,
+        stop       TEXT,
+        deps_stop  TEXT
+    );",
 ];
+
+/// Names of stored things (config values, services) must be non-empty and
+/// contain no whitespace. `what` names the kind of thing in the error.
+pub(crate) fn validate_name(what: &str, name: &str) -> Result<()> {
+    if name.is_empty() {
+        bail!("{what} can't be empty");
+    }
+    if name.chars().any(char::is_whitespace) {
+        bail!("{what} `{name}` can't contain whitespace");
+    }
+    Ok(())
+}
 
 /// How long a connection waits on another process's write lock before failing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -112,6 +134,7 @@ mod tests {
 
         assert!(path.exists());
         assert!(table_exists(&store, "config")?);
+        assert!(table_exists(&store, "services")?);
         assert!(!table_exists(&store, "notes")?);
         Ok(())
     }
