@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use maestro::Store;
 use maestro::loopback::{self, Outcome};
@@ -34,6 +34,23 @@ pub enum Command {
         #[arg(long)]
         remove: bool,
     },
+    /// Read and change configuration values
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ConfigCommand {
+    /// Print the value for a name (the default if nothing is stored)
+    Get { name: String },
+    /// Store a value for a name, replacing any existing one
+    Set { name: String, value: String },
+    /// List every value, stored or default
+    List,
+    /// Delete the stored value for a name, reverting to its default if it has one
+    Delete { name: String },
 }
 
 pub fn add(store: &Store, text: &str) -> Result<()> {
@@ -61,6 +78,35 @@ pub fn setup(remove: bool) -> Result<()> {
             Outcome::Unchanged => unchanged,
         };
         println!("{addr}\t{status}");
+    }
+    Ok(())
+}
+
+pub fn config(store: &Store, command: ConfigCommand) -> Result<()> {
+    match command {
+        ConfigCommand::Get { name } => match store.config_get(&name)? {
+            Some(value) => println!("{value}"),
+            None => bail!("no config value named `{name}`"),
+        },
+        ConfigCommand::Set { name, value } => {
+            store.config_set(&name, &value)?;
+            println!("set {name}");
+        }
+        ConfigCommand::List => {
+            for entry in store.config_list()? {
+                let tag = if entry.is_default { "\t(default)" } else { "" };
+                println!("{}\t{}{tag}", entry.name, entry.value);
+            }
+        }
+        ConfigCommand::Delete { name } => {
+            let deleted = store.config_delete(&name)?;
+            match (deleted, store.config_get(&name)?) {
+                (true, Some(default)) => println!("deleted {name}; now the default: {default}"),
+                (true, None) => println!("deleted {name}"),
+                (false, Some(_)) => println!("{name} is already at its default"),
+                (false, None) => bail!("no config value named `{name}`"),
+            }
+        }
     }
     Ok(())
 }

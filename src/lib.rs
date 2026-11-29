@@ -1,6 +1,7 @@
 //! Shared core for maestro, used by both the CLI and the TUI: state storage
 //! and loopback address management.
 
+pub mod config;
 pub mod loopback;
 
 use std::path::{Path, PathBuf};
@@ -18,6 +19,11 @@ const MIGRATIONS: &[&str] = &[
         id         INTEGER PRIMARY KEY,
         text       TEXT NOT NULL,
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );",
+    // 2: config
+    "CREATE TABLE config (
+        name  TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL
     );",
 ];
 
@@ -149,6 +155,25 @@ mod tests {
             .conn
             .pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         assert_eq!(mode, "wal");
+        Ok(())
+    }
+
+    #[test]
+    fn upgrades_a_database_from_an_older_schema() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("maestro.db");
+
+        // A database as the first release left it: migration 1 only.
+        let conn = Connection::open(&path)?;
+        conn.execute_batch(MIGRATIONS[0])?;
+        conn.execute("INSERT INTO notes (text) VALUES ('old')", [])?;
+        conn.pragma_update(None, "user_version", 1)?;
+        drop(conn);
+
+        let store = Store::open(&path)?;
+        assert_eq!(store.list_notes()?.len(), 1);
+        store.config_set("custom", "value")?;
+        assert_eq!(store.config_get("custom")?.as_deref(), Some("value"));
         Ok(())
     }
 

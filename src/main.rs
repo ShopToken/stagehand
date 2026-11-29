@@ -23,5 +23,6 @@ fn main() -> Result<()> {
         Command::List => cli::list(&open_store()?),
         Command::Tui => tui::run(&open_store()?),
         Command::Setup { remove } => cli::setup(remove),
+        Command::Config { command } => cli::config(&open_store()?, command),
     }
 }

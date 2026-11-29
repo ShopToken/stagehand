@@ -11,6 +11,10 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+/// Base of maestro's loopback block. The reserved addresses count up from
+/// the one after this. Also the default for the `ip.start` config value.
+pub const START: Ipv4Addr = Ipv4Addr::new(127, 42, 0, 0);
+
 /// How many addresses maestro reserves.
 pub const ADDRESS_COUNT: u8 = 10;
 
@@ -30,7 +34,7 @@ pub enum Outcome {
 /// The addresses maestro reserves, in order: `127.42.0.1` to `127.42.0.10`.
 pub fn addresses() -> Vec<Ipv4Addr> {
     (1..=ADDRESS_COUNT)
-        .map(|n| Ipv4Addr::new(127, 42, 0, n))
+        .map(|n| Ipv4Addr::from(u32::from(START) + u32::from(n)))
         .collect()
 }
 
