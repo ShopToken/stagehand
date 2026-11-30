@@ -9,6 +9,7 @@ use clap::{Parser, Subcommand};
 use stagehand::daemon::Started;
 use stagehand::deployment::{self, DeploymentUpdate, Status};
 use stagehand::loopback::{self, Outcome};
+use stagehand::runner::Output;
 use stagehand::service::{self, ServiceUpdate};
 use stagehand::{Saved, Store, config, dns, proxy, runner, worktree};
 
@@ -72,7 +73,8 @@ pub enum ProxyCommand {
 
 #[derive(Subcommand)]
 pub enum DeploymentCommand {
-    /// Print one deployment's address, status and branches
+    /// Print one deployment's address and status, then each service's
+    /// branch and URL
     Get { name: String },
     /// Create a deployment, or change the given settings of an existing one
     Set {
@@ -83,7 +85,8 @@ pub enum DeploymentCommand {
         #[arg(long)]
         ip: Option<Ipv4Addr>,
         /// Deploy SERVICE from BRANCH; repeat for several services. An empty
-        /// BRANCH goes back to the default, main
+        /// BRANCH goes back to the default, main. A running service is
+        /// restarted in the checkout of its new branch
         #[arg(long, value_name = "SERVICE=BRANCH", value_parser = parse_service_branch)]
         branch: Vec<(String, String)>,
     },
@@ -92,7 +95,8 @@ pub enum DeploymentCommand {
     /// Delete a deployment, freeing its name and address
     Delete { name: String },
     /// Start a deployment: the proxy, then each service's dependencies,
-    /// then every service, with the deployment's address in BASE_SERVICE_IP.
+    /// then every service, with the deployment's address in BASE_SERVICE_IP
+    /// and its name in DEPLOYMENT_NAME.
     /// Each service runs in the checkout of its repo that has the
     /// deployment's branch; a worktree is created if there is none
     Up { name: String },
@@ -383,7 +387,7 @@ fn deployment_up(store: &Store, name: &str) -> Result<()> {
     for (service, checkout) in &services {
         if service.deps_start.is_some() {
             println!("deps\t{}\tstarting", service.name);
-            runner::deps_start(&deployment, service, checkout)?;
+            runner::deps_start(store, &deployment, service, checkout, Output::Terminal)?;
             println!("deps\t{}\tready", service.name);
         }
     }
@@ -431,7 +435,7 @@ fn deployment_down(store: &Store, name: &str) -> Result<()> {
             .ok()
             .flatten()
             .unwrap_or_else(|| service.repo.clone());
-        match runner::stop(store, &deployment, &service, &checkout) {
+        match runner::stop(store, &deployment, &service, &checkout, Output::Terminal) {
             Ok(true) => println!("service\t{}\tstopped", service.name),
             Ok(false) => println!("service\t{}\tnot running", service.name),
             Err(err) => {
@@ -456,15 +460,18 @@ pub fn deployment(store: &Store, command: DeploymentCommand) -> Result<()> {
             println!("name\t{}", deployment.name);
             println!("ip\t{}", deployment.ip);
             println!("status\t{}", deployment.status);
-            // Every service has a branch, recorded or not.
+            // Every service has a branch, recorded or not; only the ones
+            // with a publish port have a URL.
+            let port = proxy::port(store)?;
+            let routes = proxy::routes(store)?;
             for service in store.service_list()? {
-                let tag = if deployment.branches.contains_key(&service.name) {
-                    ""
-                } else {
-                    "\t(default)"
-                };
                 let branch = deployment.branch(&service.name);
-                println!("branch\t{}\t{branch}{tag}", service.name);
+                let url = routes
+                    .iter()
+                    .find(|route| route.deployment == name && route.service == service.name)
+                    .map(|route| format!("\t{}", route.url(port)))
+                    .unwrap_or_default();
+                println!("{}\t{branch}{url}", service.name);
             }
         }
         DeploymentCommand::Set { name, ip, branch } => {
@@ -472,7 +479,8 @@ pub fn deployment(store: &Store, command: DeploymentCommand) -> Result<()> {
                 ip,
                 branches: branch,
             };
-            let saved = store.deployment_set(&name, &update)?;
+            let (saved, restarted) =
+                runner::deployment_set(store, &name, &update, Output::Terminal)?;
             if let Some(warning) = update.ip.and_then(deployment::address_warning) {
                 eprintln!("warning: {warning}");
             }
@@ -481,6 +489,14 @@ pub fn deployment(store: &Store, command: DeploymentCommand) -> Result<()> {
                 (Saved::Created, Some(ip)) => println!("created {name} on {ip}"),
                 (Saved::Created, None) => println!("created {name}"),
                 (Saved::Updated, _) => println!("updated {name}"),
+            }
+            for restart in restarted {
+                println!(
+                    "service\t{}\trestarted\t{}\t{}",
+                    restart.service,
+                    restart.branch,
+                    restart.checkout.display()
+                );
             }
         }
         DeploymentCommand::List => {

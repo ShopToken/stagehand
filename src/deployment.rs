@@ -46,6 +46,10 @@ pub fn address_warning(ip: Ipv4Addr) -> Option<&'static str> {
 /// stagehand runs for it, so service commands can bind to it without naming it.
 pub const IP_ENV: &str = "BASE_SERVICE_IP";
 
+/// Environment variable that carries a deployment's name to every command
+/// stagehand runs for it.
+pub const NAME_ENV: &str = "DEPLOYMENT_NAME";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Running,

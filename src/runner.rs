@@ -1,13 +1,18 @@
 //! Running a deployment's services. Each service's commands run through
 //! `/bin/sh` in a checkout of the service's repository (the one with the
 //! deployment's branch, see [`crate::worktree`]), with the deployment's
-//! address in the [`IP_ENV`] environment variable.
+//! address in the [`IP_ENV`] environment variable and its name in
+//! [`NAME_ENV`].
 //!
 //! A started service runs in the background in its own process group, so it
 //! outlives stagehand and can be stopped together with everything it
 //! started. Its process id and output are kept next to the database, in
 //! `deployments/<deployment>/<service>.pid` and `.log`.
+//!
+//! A running service follows its branch: [`deployment_set`] restarts it in
+//! the new branch's checkout when the deployment's branch for it changes.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -18,9 +23,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 use crate::daemon::Started;
-use crate::deployment::{Deployment, IP_ENV};
+use crate::deployment::{DEFAULT_BRANCH, Deployment, DeploymentUpdate, IP_ENV, NAME_ENV};
 use crate::service::Service;
-use crate::{Store, loopback};
+use crate::{Saved, Store, loopback, worktree};
 
 const SHELL: &str = "/bin/sh";
 const KILL: &str = "/bin/kill";
@@ -65,19 +70,51 @@ fn shell(command: &str, deployment: &Deployment, checkout: &Path) -> Command {
         .arg("-c")
         .arg(command)
         .current_dir(checkout)
-        .env(IP_ENV, deployment.ip.to_string());
+        .env(IP_ENV, deployment.ip.to_string())
+        .env(NAME_ENV, &deployment.name);
     shell
 }
 
-/// Run `command` and wait for it, with its output going to the terminal.
+/// Where the output of a command that is waited for goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Output {
+    /// Straight to the terminal stagehand runs in.
+    Terminal,
+    /// To the service's log, for when the terminal is showing something else.
+    Log,
+}
+
+/// The log of `service` in `deployment`, opened to add to.
+fn open_log(store: &Store, deployment: &str, service: &str) -> Result<File> {
+    let path = log_path(store, deployment, service);
+    let dir = path.parent().expect("log files are in a directory");
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    File::options()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))
+}
+
+/// Run `command` and wait for it.
 fn run(
+    store: &Store,
     what: &str,
     command: &str,
     deployment: &Deployment,
     service: &Service,
     checkout: &Path,
+    output: Output,
 ) -> Result<()> {
-    let status = shell(command, deployment, checkout)
+    let mut shell = shell(command, deployment, checkout);
+    if output == Output::Log {
+        let log = open_log(store, &deployment.name, &service.name)?;
+        shell
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log);
+    }
+    let status = shell
         .status()
         .with_context(|| format!("running the {what} command of service `{}`", service.name))?;
     if !status.success() {
@@ -91,9 +128,18 @@ fn run(
 
 /// Run the service's dependency start command, if it has one, and wait for
 /// it to finish. Returns whether there was one.
-pub fn deps_start(deployment: &Deployment, service: &Service, checkout: &Path) -> Result<bool> {
+pub fn deps_start(
+    store: &Store,
+    deployment: &Deployment,
+    service: &Service,
+    checkout: &Path,
+    output: Output,
+) -> Result<bool> {
     match &service.deps_start {
-        Some(command) => run("deps start", command, deployment, service, checkout).map(|()| true),
+        Some(command) => {
+            let what = "deps start";
+            run(store, what, command, deployment, service, checkout, output).map(|()| true)
+        }
         None => Ok(false),
     }
 }
@@ -134,13 +180,7 @@ pub fn start(
         return Ok(Started::AlreadyRunning);
     }
     let log_path = log_path(store, &deployment.name, &service.name);
-    let dir = log_path.parent().expect("log files are in a directory");
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let log = File::options()
-        .create(true)
-        .append(true)
-        .open(&log_path)
-        .with_context(|| format!("opening {}", log_path.display()))?;
+    let log = open_log(store, &deployment.name, &service.name)?;
 
     let mut child = shell(&service.start, deployment, checkout)
         .stdin(Stdio::null())
@@ -182,11 +222,14 @@ pub fn stop(
     deployment: &Deployment,
     service: &Service,
     checkout: &Path,
+    output: Output,
 ) -> Result<bool> {
     let pid = running(store, &deployment.name, &service.name);
     let mut stopped = pid.is_some();
     if let Some(command) = &service.stop {
-        run("stop", command, deployment, service, checkout)?;
+        run(
+            store, "stop", command, deployment, service, checkout, output,
+        )?;
         stopped = true;
     }
     if let Some(pid) = pid {
@@ -202,6 +245,94 @@ pub fn stop(
     }
     let _ = std::fs::remove_file(state_file(store, &deployment.name, &service.name, "pid"));
     Ok(stopped)
+}
+
+/// A service that [`deployment_set`] moved to another branch while it was
+/// running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Restarted {
+    pub service: String,
+    pub branch: String,
+    /// The checkout it now runs in.
+    pub checkout: PathBuf,
+}
+
+/// [`Store::deployment_set`], with running services following their branch:
+/// one whose branch changes is stopped in the checkout it was started in and
+/// started again, dependencies first, in the checkout of its new branch.
+/// Services that aren't running are left alone.
+///
+/// The new checkouts are found, or made, before anything is saved or
+/// stopped, so a branch that can't be checked out changes nothing. A restart
+/// that fails is an error, but by then the update is saved.
+pub fn deployment_set(
+    store: &Store,
+    name: &str,
+    update: &DeploymentUpdate,
+    output: Output,
+) -> Result<(Saved, Vec<Restarted>)> {
+    let mut moves = Vec::new();
+    let current = store.deployment_get(name)?;
+    if let Some(current) = &current {
+        // By service, so the last branch given for one is the one that counts.
+        let branches: BTreeMap<&str, &str> = update
+            .branches
+            .iter()
+            .map(|(service, branch)| (service.as_str(), branch.trim()))
+            .collect();
+        for (service, branch) in branches {
+            let branch = if branch.is_empty() {
+                DEFAULT_BRANCH
+            } else {
+                branch
+            };
+            let old = current.branch(service);
+            if branch == old || running(store, name, service).is_none() {
+                continue;
+            }
+            let Some(service) = store.service_get(service)? else {
+                continue;
+            };
+            let (checkout, _) = worktree::ensure(store, &service, branch).with_context(|| {
+                format!(
+                    "service `{}` is running, and can't be moved to branch `{branch}`",
+                    service.name
+                )
+            })?;
+            let old_checkout = worktree::find(&service.repo, old)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| service.repo.clone());
+            moves.push((service, branch.to_string(), old_checkout, checkout));
+        }
+    }
+
+    let saved = store.deployment_set(name, update)?;
+    let mut restarted = Vec::new();
+    if let Some(current) = &current {
+        let updated = store.deployment_get(name)?.expect("just saved");
+        for (service, branch, old_checkout, checkout) in moves {
+            let restart = || -> Result<()> {
+                stop(store, current, &service, &old_checkout, output)?;
+                deps_start(store, &updated, &service, &checkout, output)?;
+                start(store, &updated, &service, &checkout)?;
+                Ok(())
+            };
+            restart().with_context(|| {
+                format!(
+                    "{name} was updated, but service `{}` could not be restarted on branch \
+                     `{branch}`",
+                    service.name
+                )
+            })?;
+            restarted.push(Restarted {
+                service: service.name,
+                branch,
+                checkout,
+            });
+        }
+    }
+    Ok((saved, restarted))
 }
 
 #[cfg(test)]
@@ -248,7 +379,7 @@ mod tests {
         let service = fx.service(
             "api",
             ServiceUpdate {
-                start: Some(format!("echo \"$PWD ${IP_ENV}\"; sleep 30")),
+                start: Some(format!("echo \"$PWD ${IP_ENV} ${NAME_ENV}\"; sleep 30")),
                 ..Default::default()
             },
         )?;
@@ -265,11 +396,26 @@ mod tests {
         );
         let log = std::fs::read_to_string(log_path(&fx.store, DEFAULT_NAME, "api"))?;
         let repo = service.repo.display().to_string();
-        assert_eq!(log.trim(), format!("{repo} {}", fx.deployment.ip));
+        assert_eq!(
+            log.trim(),
+            format!("{repo} {} {DEFAULT_NAME}", fx.deployment.ip)
+        );
 
-        assert!(stop(&fx.store, &fx.deployment, &service, &service.repo)?);
+        assert!(stop(
+            &fx.store,
+            &fx.deployment,
+            &service,
+            &service.repo,
+            Output::Terminal
+        )?);
         assert_eq!(running(&fx.store, DEFAULT_NAME, "api"), None);
-        assert!(!stop(&fx.store, &fx.deployment, &service, &service.repo)?);
+        assert!(!stop(
+            &fx.store,
+            &fx.deployment,
+            &service,
+            &service.repo,
+            Output::Terminal
+        )?);
         Ok(())
     }
 
@@ -304,19 +450,40 @@ mod tests {
             "full",
             ServiceUpdate {
                 start: Some("sleep 30".into()),
-                deps_start: Some(format!("echo \"${IP_ENV}\" > deps-started")),
+                deps_start: Some(format!("echo \"${IP_ENV} ${NAME_ENV}\" > deps-started")),
                 stop: Some("touch stop-ran".into()),
                 ..Default::default()
             },
         )?;
 
-        assert!(!deps_start(&fx.deployment, &plain, &plain.repo)?);
-        assert!(deps_start(&fx.deployment, &full, &full.repo)?);
+        assert!(!deps_start(
+            &fx.store,
+            &fx.deployment,
+            &plain,
+            &plain.repo,
+            Output::Terminal
+        )?);
+        assert!(deps_start(
+            &fx.store,
+            &fx.deployment,
+            &full,
+            &full.repo,
+            Output::Terminal
+        )?);
         let marker = std::fs::read_to_string(full.repo.join("deps-started"))?;
-        assert_eq!(marker.trim(), fx.deployment.ip.to_string());
+        assert_eq!(
+            marker.trim(),
+            format!("{} {DEFAULT_NAME}", fx.deployment.ip)
+        );
 
         start(&fx.store, &fx.deployment, &full, &full.repo)?;
-        assert!(stop(&fx.store, &fx.deployment, &full, &full.repo)?);
+        assert!(stop(
+            &fx.store,
+            &fx.deployment,
+            &full,
+            &full.repo,
+            Output::Terminal
+        )?);
         assert!(full.repo.join("stop-ran").exists());
         assert_eq!(running(&fx.store, DEFAULT_NAME, "full"), None);
         Ok(())
@@ -333,7 +500,139 @@ mod tests {
                 ..Default::default()
             },
         )?;
-        assert!(deps_start(&fx.deployment, &service, &service.repo).is_err());
+        assert!(
+            deps_start(
+                &fx.store,
+                &fx.deployment,
+                &service,
+                &service.repo,
+                Output::Terminal
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    /// A fixture whose `api` service is in a real repository with one
+    /// commit on `main` and a second branch, `feature-x`. Its start command
+    /// logs the branch it runs on and its stop command leaves a marker in
+    /// the checkout it ran in.
+    fn branching_fixture() -> Result<(Fixture, Service)> {
+        use crate::worktree::git;
+
+        let fx = Fixture::new()?;
+        let repo = fx.dir.path().join("api");
+        std::fs::create_dir(&repo)?;
+        git(&repo, &["init", "--quiet", "--initial-branch=main"])?;
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                "first",
+            ],
+        )?;
+        git(&repo, &["branch", "feature-x"])?;
+        let service = fx.service(
+            "api",
+            ServiceUpdate {
+                start: Some("git rev-parse --abbrev-ref HEAD; sleep 30".into()),
+                deps_start: Some("echo deps".into()),
+                stop: Some("touch stop-ran".into()),
+                ..Default::default()
+            },
+        )?;
+        Ok((fx, service))
+    }
+
+    fn branch_update(branch: &str) -> DeploymentUpdate {
+        DeploymentUpdate {
+            branches: vec![("api".into(), branch.into())],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_running_service_is_restarted_on_its_new_branch() -> Result<()> {
+        let (fx, service) = branching_fixture()?;
+        start(&fx.store, &fx.deployment, &service, &service.repo)?;
+        let before = running(&fx.store, DEFAULT_NAME, "api").expect("started");
+
+        let update = branch_update("feature-x");
+        let (saved, restarted) = deployment_set(&fx.store, DEFAULT_NAME, &update, Output::Log)?;
+        assert_eq!(saved, Saved::Updated);
+        let [restart] = restarted.as_slice() else {
+            panic!("expected one restart, got {restarted:?}");
+        };
+        assert_eq!(restart.service, "api");
+        assert_eq!(restart.branch, "feature-x");
+        assert_ne!(restart.checkout, service.repo);
+
+        // Stopped where it was started, started again somewhere else.
+        assert!(service.repo.join("stop-ran").exists());
+        assert!(!restart.checkout.join("stop-ran").exists());
+        let after = running(&fx.store, DEFAULT_NAME, "api").expect("restarted");
+        assert_ne!(before, after);
+        let log = std::fs::read_to_string(log_path(&fx.store, DEFAULT_NAME, "api"))?;
+        assert_eq!(
+            log.lines().collect::<Vec<_>>(),
+            ["main", "deps", "feature-x"]
+        );
+
+        // Saving the same branch again restarts nothing.
+        let (_, restarted) = deployment_set(&fx.store, DEFAULT_NAME, &update, Output::Log)?;
+        assert!(restarted.is_empty());
+        assert_eq!(running(&fx.store, DEFAULT_NAME, "api"), Some(after));
+
+        let deployment = fx.store.deployment_get(DEFAULT_NAME)?.expect("built in");
+        stop(
+            &fx.store,
+            &deployment,
+            &service,
+            &restart.checkout,
+            Output::Log,
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_stopped_service_only_has_its_branch_recorded() -> Result<()> {
+        let (fx, service) = branching_fixture()?;
+        let update = branch_update("feature-x");
+        let (_, restarted) = deployment_set(&fx.store, DEFAULT_NAME, &update, Output::Log)?;
+        assert!(restarted.is_empty());
+        assert_eq!(running(&fx.store, DEFAULT_NAME, "api"), None);
+        assert_eq!(crate::worktree::find(&service.repo, "feature-x")?, None);
+        let deployment = fx.store.deployment_get(DEFAULT_NAME)?.expect("built in");
+        assert_eq!(deployment.branch("api"), "feature-x");
+        Ok(())
+    }
+
+    #[test]
+    fn a_branch_that_cant_be_checked_out_leaves_a_running_service_alone() -> Result<()> {
+        let (fx, service) = branching_fixture()?;
+        start(&fx.store, &fx.deployment, &service, &service.repo)?;
+        let before = running(&fx.store, DEFAULT_NAME, "api");
+
+        let update = branch_update("no-such-branch");
+        assert!(deployment_set(&fx.store, DEFAULT_NAME, &update, Output::Log).is_err());
+        assert_eq!(running(&fx.store, DEFAULT_NAME, "api"), before);
+        let deployment = fx.store.deployment_get(DEFAULT_NAME)?.expect("built in");
+        assert_eq!(deployment.branch("api"), "main");
+
+        stop(
+            &fx.store,
+            &fx.deployment,
+            &service,
+            &service.repo,
+            Output::Log,
+        )?;
         Ok(())
     }
 }

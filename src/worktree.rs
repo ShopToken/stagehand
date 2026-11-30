@@ -16,7 +16,7 @@ use crate::daemon::path_text;
 use crate::service::Service;
 
 /// Run git in `repo` and return what it printed.
-fn git(repo: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(repo: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(repo)

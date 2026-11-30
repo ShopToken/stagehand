@@ -12,6 +12,7 @@ use ratatui::{
     widgets::{Block, List, ListItem, ListState, Paragraph},
 };
 use stagehand::deployment::{self, DEFAULT_BRANCH, DEFAULT_NAME, Deployment, DeploymentUpdate};
+use stagehand::runner::{self, Output};
 use stagehand::service::Service;
 use stagehand::{Saved, Store};
 
@@ -168,13 +169,28 @@ impl DeploymentsScreen {
                         .and_then(deployment::address_warning)
                         .map(|warning| format!(" (warning: {warning})"))
                         .unwrap_or_default();
-                    let saved = update.and_then(|update| store.deployment_set(&form.name, &update));
+                    // Running services whose branch changed are restarted;
+                    // their commands' output goes to their logs, not over
+                    // the screen.
+                    let saved = update.and_then(|update| {
+                        runner::deployment_set(store, &form.name, &update, Output::Log)
+                    });
                     match saved {
-                        Ok(Saved::Created) => {
-                            self.message = Some(format!("created {}{warning}", form.name))
-                        }
-                        Ok(Saved::Updated) => {
-                            self.message = Some(format!("updated {}{warning}", form.name))
+                        Ok((saved, restarted)) => {
+                            let verb = match saved {
+                                Saved::Created => "created",
+                                Saved::Updated => "updated",
+                            };
+                            let restarted = if restarted.is_empty() {
+                                String::new()
+                            } else {
+                                let names: Vec<&str> = restarted
+                                    .iter()
+                                    .map(|restart| restart.service.as_str())
+                                    .collect();
+                                format!(", restarted {}", names.join(", "))
+                            };
+                            self.message = Some(format!("{verb} {}{restarted}{warning}", form.name))
                         }
                         Err(err) => {
                             form.error = Some(format!("{err:#}"));
