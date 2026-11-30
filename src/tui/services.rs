@@ -9,13 +9,14 @@ use ratatui::{
     crossterm::event::{KeyCode, KeyEvent},
     layout::{Constraint, Layout, Rect},
     text::Line,
-    widgets::{Block, List, ListItem, ListState, Paragraph},
+    widgets::{List, ListItem, ListState, Paragraph},
 };
 use stagehand::service::{self, Service, ServiceUpdate};
 use stagehand::{Saved, Store};
 
 use super::{
     Action, draw_footer, edit_buffer, field_line, keep_selection_valid, pane_block, selected_style,
+    theme,
 };
 
 /// The editable fields, in display order.
@@ -280,7 +281,7 @@ impl ServicesScreen {
 /// Read-only view of the selected service.
 fn draw_detail(frame: &mut Frame, area: Rect, service: Option<&Service>) {
     let Some(service) = service else {
-        let hint = Paragraph::new("no services yet: press a to add one").block(Block::bordered());
+        let hint = Paragraph::new("no services yet: press a to add one").block(theme::block());
         frame.render_widget(hint, area);
         return;
     };
@@ -297,7 +298,7 @@ fn draw_detail(frame: &mut Frame, area: Rect, service: Option<&Service>) {
             )
         })
         .collect();
-    let block = Block::bordered().title(format!(" {} ", service.name));
+    let block = theme::block().title(format!(" {} ", service.name));
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
@@ -313,9 +314,9 @@ fn draw_form(frame: &mut Frame, area: Rect, form: &Form) {
     } else {
         format!(" edit {} ", form.name)
     };
-    let block = Block::bordered()
+    let block = theme::block()
         .title(title)
-        .title_bottom(" ↑/↓ field · enter save · esc cancel ");
+        .title_bottom(theme::keys(" ↑/↓ field · enter save · esc cancel "));
 
     let typed = Line::from(form.values[form.focus].as_str()).width();
     frame.set_cursor_position((

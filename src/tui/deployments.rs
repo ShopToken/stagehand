@@ -18,9 +18,8 @@ use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent},
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Cell, Clear, List, ListState, Paragraph, Row, Table, TableState, Wrap},
+    widgets::{Cell, Clear, List, ListState, Paragraph, Row, Table, TableState, Wrap},
 };
 use stagehand::deployment::{
     self, DEFAULT_BRANCH, DEFAULT_NAME, Deployment, DeploymentUpdate, Status,
@@ -28,7 +27,7 @@ use stagehand::deployment::{
 use stagehand::service::Service;
 use stagehand::{Store, proxy, runner, worktree};
 
-use super::{Action, edit_buffer, selected_style};
+use super::{Action, edit_buffer, selected_style, theme};
 
 const POPUP_WIDTH: u16 = 60;
 /// Room for the longest status: `restarting` and its spinner.
@@ -276,8 +275,7 @@ impl Job {
     /// What the status column shows while this runs.
     fn cell(&self) -> Cell<'static> {
         let frame = (self.started.elapsed().as_millis() / 100) as usize % SPINNER.len();
-        Cell::from(format!("{} {}", self.verb, SPINNER[frame]))
-            .style(Style::new().fg(Color::Yellow))
+        Cell::from(format!("{} {}", self.verb, SPINNER[frame])).style(theme::changing())
     }
 }
 
@@ -750,7 +748,7 @@ impl DeploymentsScreen {
         ])
         .areas(area);
 
-        let header = Style::new().add_modifier(Modifier::BOLD);
+        let header = theme::header();
         let selected = self.state.selected();
         let rows = self
             .deployments
@@ -775,7 +773,7 @@ impl DeploymentsScreen {
         ];
         let table = Table::new(rows, widths)
             .header(Row::new(["Deployment", "Address", "Status"]).style(header))
-            .block(Block::bordered().title(" stagehand deployments "));
+            .block(theme::block().title(" stagehand deployments "));
         frame.render_stateful_widget(table, table_area, &mut self.state);
 
         self.draw_detail(frame, detail_area);
@@ -791,7 +789,11 @@ impl DeploymentsScreen {
         };
         let status = self.message.clone().unwrap_or_default();
         frame.render_widget(
-            Paragraph::new(status).block(Block::bordered().title(" status ").title_bottom(keys)),
+            Paragraph::new(status).block(
+                theme::block()
+                    .title(" status ")
+                    .title_bottom(theme::keys(keys)),
+            ),
             footer_area,
         );
 
@@ -799,14 +801,14 @@ impl DeploymentsScreen {
             Mode::Browse => {}
             Mode::Logs(view) => draw_logs(frame, area, view),
             Mode::NewName { buffer, error } => {
-                let block = Block::bordered()
+                let block = theme::block()
                     .title(" name of the new deployment ")
-                    .title_bottom(" enter next · esc cancel ");
+                    .title_bottom(theme::keys(" enter next · esc cancel "));
                 // A rejected name gets its reason underneath, wrapped.
                 let mut lines = vec![Line::from(buffer.as_str())];
                 let mut height = 3;
                 if let Some(error) = error {
-                    lines.push(Line::styled(error.as_str(), Style::new().fg(Color::Red)));
+                    lines.push(Line::styled(error.as_str(), theme::error()));
                     height += 2;
                 }
                 let popup = popup(area, POPUP_WIDTH, height);
@@ -841,9 +843,9 @@ impl DeploymentsScreen {
                 draw_picker(frame, area, &title, picker);
             }
             Mode::ConfirmDelete(name) => {
-                let block = Block::bordered()
+                let block = theme::block()
                     .title(" confirm ")
-                    .title_bottom(" y yes · n no ");
+                    .title_bottom(theme::keys(" y yes · n no "));
                 let popup = popup(area, POPUP_WIDTH, 3);
                 frame.render_widget(Clear, popup);
                 frame.render_widget(
@@ -858,16 +860,16 @@ impl DeploymentsScreen {
     /// and where a published one is served.
     fn draw_detail(&mut self, frame: &mut Frame, area: Rect) {
         let Some(deployment) = self.selected() else {
-            frame.render_widget(Block::bordered(), area);
+            frame.render_widget(theme::block(), area);
             return;
         };
-        let block = Block::bordered().title(format!(" services of {} ", deployment.name));
+        let block = theme::block().title(format!(" services of {} ", deployment.name));
         if self.rows.is_empty() {
             let hint = "no services yet: press x to add one in settings";
             frame.render_widget(Paragraph::new(hint).block(block), area);
             return;
         }
-        let header = Style::new().add_modifier(Modifier::BOLD);
+        let header = theme::header();
         // Only the pane with the keyboard shows its selection.
         let selected = match self.focus {
             Focus::Services => self.service_state.selected(),
@@ -882,7 +884,11 @@ impl DeploymentsScreen {
                     Some(job) => job.cell(),
                     None => state_cell(row.running, selected),
                 },
-                Cell::from(row.url.as_deref().unwrap_or("-")),
+                match (&row.url, selected) {
+                    (Some(url), false) => Cell::from(url.as_str()).style(theme::url()),
+                    (Some(url), true) => Cell::from(url.as_str()),
+                    (None, _) => Cell::from("-"),
+                },
             ]);
             highlighted(cells, selected)
         });
@@ -905,8 +911,8 @@ fn state_cell(running: bool, selected: bool) -> Cell<'static> {
     match (running, selected) {
         (true, true) => Cell::from("running"),
         (false, true) => Cell::from("stopped"),
-        (true, false) => Cell::from("running").style(Style::new().fg(Color::Green)),
-        (false, false) => Cell::from("stopped").style(Style::new().add_modifier(Modifier::DIM)),
+        (true, false) => Cell::from("running").style(theme::running()),
+        (false, false) => Cell::from("stopped").style(theme::dim()),
     }
 }
 
@@ -937,17 +943,19 @@ fn popup(area: Rect, width: u16, height: u16) -> Rect {
 /// fits, with long lines wrapped.
 fn draw_logs(frame: &mut Frame, area: Rect, view: &mut LogView) {
     let following = if view.up == 0 { " · following" } else { "" };
-    let block = Block::bordered()
+    let block = theme::block()
         .title(format!(
             " {} · {} log{following} ",
             view.deployment, view.service
         ))
-        .title_bottom(" ↑/↓ pgup/pgdn scroll · g top · G end · esc close ");
+        .title_bottom(theme::keys(
+            " ↑/↓ pgup/pgdn scroll · g top · G end · esc close ",
+        ));
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
     if let Some(error) = &view.error {
-        let dim = Style::new().add_modifier(Modifier::DIM);
+        let dim = theme::dim();
         frame.render_widget(Paragraph::new(error.as_str()).style(dim), inner);
         return;
     }
@@ -981,9 +989,9 @@ fn draw_picker(frame: &mut Frame, area: Rect, title: &str, picker: &Picker) {
     let matches = picker.matches();
     let rows = (matches.len() as u16).clamp(1, PICKER_ROWS);
     let popup = popup(area, POPUP_WIDTH, rows + 3);
-    let block = Block::bordered()
-        .title(title)
-        .title_bottom(" ↑/↓ select · type to filter · enter choose · esc cancel ");
+    let block = theme::block().title(title).title_bottom(theme::keys(
+        " ↑/↓ select · type to filter · enter choose · esc cancel ",
+    ));
     let inner = block.inner(popup);
     frame.render_widget(Clear, popup);
     frame.render_widget(block, popup);
@@ -991,7 +999,7 @@ fn draw_picker(frame: &mut Frame, area: Rect, title: &str, picker: &Picker) {
         Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
 
     let label = "filter: ";
-    let dim = Style::new().add_modifier(Modifier::DIM);
+    let dim = theme::dim();
     let filter = Line::from(vec![
         Span::styled(label, dim),
         Span::raw(picker.filter.as_str()),

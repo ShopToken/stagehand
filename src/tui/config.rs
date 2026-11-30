@@ -5,14 +5,15 @@ use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent},
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{List, ListItem, ListState},
 };
 use stagehand::Store;
 use stagehand::config::{self, ConfigEntry};
 
-use super::{Action, draw_footer, edit_buffer, keep_selection_valid, pane_block, selected_style};
+use super::{
+    Action, draw_footer, edit_buffer, keep_selection_valid, pane_block, selected_style, theme,
+};
 
 /// What the screen is currently doing.
 #[derive(Default)]
@@ -160,10 +161,7 @@ impl ConfigScreen {
         let items = self.entries.iter().map(|entry| {
             let mut spans = vec![Span::raw(format!("{} = {}", entry.name, entry.value))];
             if entry.is_default {
-                spans.push(Span::styled(
-                    "  (default)",
-                    Style::new().add_modifier(Modifier::DIM),
-                ));
+                spans.push(Span::styled("  (default)", theme::dim()));
             }
             ListItem::new(Line::from(spans))
         });

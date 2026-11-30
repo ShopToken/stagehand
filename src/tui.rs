@@ -4,6 +4,7 @@
 mod config;
 mod deployments;
 mod services;
+mod theme;
 
 use std::time::{Duration, Instant};
 
@@ -12,7 +13,7 @@ use ratatui::{
     DefaultTerminal, Frame,
     crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::{Block, ListState, Paragraph},
 };
@@ -162,6 +163,8 @@ impl<'a> App<'a> {
     }
 
     fn draw(&mut self, frame: &mut Frame) {
+        // The theme's background, wherever nothing else is drawn.
+        frame.render_widget(Block::new().style(theme::base()), frame.area());
         match self.screen {
             Screen::Deployments => self.deployments.draw(frame),
             Screen::Settings => {
@@ -182,15 +185,15 @@ impl<'a> App<'a> {
 fn pane_block(title: &str, focused: bool) -> Block<'static> {
     let title = Span::raw(format!(" {title} "));
     if focused {
-        Block::bordered().title(title.style(selected_style()))
+        theme::block().title(title.style(selected_style()))
     } else {
-        Block::bordered().title(title)
+        theme::block().title(title)
     }
 }
 
-/// The selected row of a list or table: blue on white.
+/// The selected row of a list or table.
 fn selected_style() -> Style {
-    Style::new().fg(Color::Blue).bg(Color::White)
+    theme::selected()
 }
 
 fn keep_selection_valid(state: &mut ListState, len: usize) {
@@ -222,7 +225,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, title: &str, text: &str, typing: b
         frame.set_cursor_position((area.x + 1 + width, area.y + 1));
     }
     frame.render_widget(
-        Paragraph::new(text).block(Block::bordered().title(title).title_bottom(keys)),
+        Paragraph::new(text).block(theme::block().title(title).title_bottom(theme::keys(keys))),
         area,
     );
 }
@@ -233,7 +236,7 @@ fn field_line<'a>(label: &'a str, value: &'a str, focused: bool, width: usize) -
     let label_style = if focused {
         selected_style()
     } else {
-        Style::new().add_modifier(Modifier::DIM)
+        theme::dim()
     };
     Line::from(vec![
         Span::styled(format!("{label:<width$}"), label_style),
