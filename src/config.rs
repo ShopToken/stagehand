@@ -16,6 +16,9 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     // Base of maestro's loopback block: addresses are handed out counting up
     // from the one after this. Must match `loopback::START`.
     ("ip.start", "127.42.0.0"),
+    // Port the reverse proxy listens on, on 127.0.0.1. Not 80: binding a
+    // port below 1024 on a specific address needs root.
+    ("proxy.port", "8000"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,7 +183,10 @@ mod tests {
             .into_iter()
             .map(|entry| entry.name)
             .collect();
-        assert_eq!(names, ["aaa", "dns.domain", "ip.start", "zzz"]);
+        assert_eq!(
+            names,
+            ["aaa", "dns.domain", "ip.start", "proxy.port", "zzz"]
+        );
         Ok(())
     }
 

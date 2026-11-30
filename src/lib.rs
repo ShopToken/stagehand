@@ -1,9 +1,13 @@
-//! Shared core for maestro, used by both the CLI and the TUI: state storage
-//! and loopback address management.
+//! Shared core for maestro, used by both the CLI and the TUI: state storage,
+//! loopback address management, and the reverse proxy and name server in
+//! front of the services.
 
 pub mod config;
+pub mod daemon;
 pub mod deployment;
+pub mod dns;
 pub mod loopback;
+pub mod proxy;
 pub mod service;
 
 use std::path::{Path, PathBuf};
@@ -59,14 +63,44 @@ const MIGRATIONS: &[&str] = &[
      CREATE UNIQUE INDEX services_publish_port ON services (publish_port);",
 ];
 
-/// Names of stored things (config values, services, deployments) must be non-empty and
-/// contain no whitespace. `what` names the kind of thing in the error.
+/// Names of config values must be non-empty and contain no whitespace. `what` names the kind of thing in the error.
 pub(crate) fn validate_name(what: &str, name: &str) -> Result<()> {
     if name.is_empty() {
         bail!("{what} can't be empty");
     }
     if name.chars().any(char::is_whitespace) {
         bail!("{what} `{name}` can't contain whitespace");
+    }
+    Ok(())
+}
+
+/// Longest label DNS allows.
+const MAX_LABEL_LEN: usize = 63;
+
+/// Whether `name` can be one label of a hostname: lowercase letters, digits
+/// and hyphens, not starting or ending with a hyphen.
+pub(crate) fn is_label(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_LABEL_LEN
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// Services and deployments are published as `<service>.<deployment>.<domain>`,
+/// so their names have to be hostname labels. `what` names the kind of thing
+/// in the error.
+pub(crate) fn validate_label(what: &str, name: &str) -> Result<()> {
+    if name.is_empty() {
+        bail!("{what} can't be empty");
+    }
+    if !is_label(name) {
+        bail!(
+            "{what} `{name}` must be lowercase letters, digits and hyphens (at most \
+             {MAX_LABEL_LEN}), and can't start or end with a hyphen"
+        );
     }
     Ok(())
 }
@@ -84,6 +118,8 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Handle to maestro's state database.
 pub struct Store {
     conn: Connection,
+    /// The directory the database is in.
+    dir: PathBuf,
 }
 
 impl Store {
@@ -96,10 +132,12 @@ impl Store {
     /// Open the database at `path`, creating it (and its parent directory) if
     /// needed, and bring its schema up to date.
     pub fn open(path: &Path) -> Result<Self> {
-        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir)
-                .with_context(|| format!("creating directory {}", dir.display()))?;
-        }
+        let dir = match path.parent() {
+            Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        std::fs::create_dir_all(&dir)
+            .with_context(|| format!("creating directory {}", dir.display()))?;
 
         let mut conn = Connection::open(path)
             .with_context(|| format!("opening database {}", path.display()))?;
@@ -111,7 +149,19 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", "ON")?;
 
         migrate(&mut conn).with_context(|| format!("migrating database {}", path.display()))?;
-        Ok(Self { conn })
+        Ok(Self { conn, dir })
+    }
+
+    /// The directory the database is in, where maestro keeps the rest of its
+    /// state (by default `~/.maestro`).
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// How many rows this handle has changed since it was opened. A different
+    /// number than before means something was written in between.
+    pub fn changes(&self) -> u64 {
+        self.conn.total_changes()
     }
 }
 

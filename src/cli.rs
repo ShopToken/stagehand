@@ -6,10 +6,11 @@ use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
+use maestro::daemon::Started;
 use maestro::deployment::DeploymentUpdate;
 use maestro::loopback::{self, Outcome};
 use maestro::service::{self, ServiceUpdate};
-use maestro::{Saved, Store};
+use maestro::{Saved, Store, config, dns, proxy};
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -26,10 +27,12 @@ pub struct Cli {
 pub enum Command {
     /// Open the interactive terminal UI
     Tui,
-    /// Assign maestro's loopback addresses (127.42.0.1-10) to lo0. macOS
-    /// only; needs root, and has to be re-run after a reboot
+    /// Assign maestro's loopback addresses (127.42.0.1-10) to lo0 and point
+    /// the service domain at maestro's name server. macOS only; asks for
+    /// your password, and the addresses have to be set up again after a
+    /// reboot
     Setup {
-        /// Remove the addresses instead of assigning them
+        /// Undo the setup instead
         #[arg(long)]
         remove: bool,
     },
@@ -48,6 +51,23 @@ pub enum Command {
         #[command(subcommand)]
         command: DeploymentCommand,
     },
+    /// Run the reverse proxy that serves every published service as
+    /// http://<service>.<deployment>.<domain>:<proxy.port>
+    Proxy {
+        #[command(subcommand)]
+        command: ProxyCommand,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ProxyCommand {
+    /// Start the proxy and its name server in the background
+    Start,
+    /// Stop the proxy and its name server
+    Stop,
+    /// Show whether the proxy is running, and the address of every
+    /// published service
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -125,7 +145,8 @@ pub enum ConfigCommand {
     Delete { name: String },
 }
 
-pub fn setup(remove: bool) -> Result<()> {
+/// `domain` is the service domain to point at maestro's name server.
+pub fn setup(domain: &str, remove: bool) -> Result<()> {
     let (results, changed, unchanged) = if remove {
         (loopback::teardown()?, "removed", "not assigned")
     } else {
@@ -138,7 +159,84 @@ pub fn setup(remove: bool) -> Result<()> {
         };
         println!("{addr}\t{status}");
     }
+
+    let resolver = dns::resolver_path(domain);
+    let (outcome, changed, unchanged) = if remove {
+        (dns::remove_resolver(domain)?, "removed", "not installed")
+    } else {
+        (
+            dns::install_resolver(domain)?,
+            "installed",
+            "already installed",
+        )
+    };
+    let status = match outcome {
+        Outcome::Changed => changed,
+        Outcome::Unchanged => unchanged,
+    };
+    println!("{}\t{status}", resolver.display());
     Ok(())
+}
+
+/// The domain `setup` works on when it can't read the configured one.
+pub fn default_domain() -> &'static str {
+    config::default_value("dns.domain").expect("dns.domain has a default")
+}
+
+pub fn proxy(store: &Store, command: ProxyCommand) -> Result<()> {
+    match command {
+        ProxyCommand::Start => {
+            let port = proxy::port(store)?;
+            match proxy::start(store)? {
+                Started::Started => println!("proxy\tstarted on {}:{port}", proxy::LISTEN),
+                Started::AlreadyRunning => println!("proxy\talready running"),
+            }
+            match dns::start(store)? {
+                Started::Started => println!("dns\tstarted on {}:{}", dns::ADDRESS, dns::PORT),
+                Started::AlreadyRunning => println!("dns\talready running"),
+            }
+            resolver_hint(&dns::domain(store)?);
+        }
+        ProxyCommand::Stop => {
+            let stopped = |was_running| {
+                if was_running {
+                    "stopped"
+                } else {
+                    "not running"
+                }
+            };
+            println!("proxy\t{}", stopped(proxy::stop(store)?));
+            println!("dns\t{}", stopped(dns::stop(store)?));
+        }
+        ProxyCommand::Status => {
+            let port = proxy::port(store)?;
+            let domain = dns::domain(store)?;
+            match proxy::running(store) {
+                Some(pid) => println!("proxy\trunning on {}:{port} (pid {pid})", proxy::LISTEN),
+                None => println!("proxy\tstopped"),
+            }
+            match dns::running(store) {
+                Some(pid) => println!("dns\trunning on {}:{} (pid {pid})", dns::ADDRESS, dns::PORT),
+                None => println!("dns\tstopped"),
+            }
+            resolver_hint(&domain);
+            for route in proxy::routes(store)? {
+                println!("{}\t{}", route.url(port), route.upstream);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Say so when macOS isn't yet resolving `domain` through maestro.
+fn resolver_hint(domain: &str) {
+    if !dns::resolver_ready(domain) {
+        println!(
+            "resolver\t{} is not installed, so names under {domain} won't resolve: \
+             run `maestro setup`",
+            dns::resolver_path(domain).display()
+        );
+    }
 }
 
 pub fn config(store: &Store, command: ConfigCommand) -> Result<()> {

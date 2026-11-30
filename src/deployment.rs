@@ -100,9 +100,10 @@ pub struct DeploymentUpdate {
     pub branches: Vec<(String, String)>,
 }
 
-/// Names must be non-empty and contain no whitespace.
+/// Names are hostname labels, because a deployment's services are published
+/// under its name.
 pub fn validate_name(name: &str) -> Result<()> {
-    crate::validate_name("deployment name", name)
+    crate::validate_label("deployment name", name)
 }
 
 fn parse_ip(text: &str) -> Result<Ipv4Addr> {

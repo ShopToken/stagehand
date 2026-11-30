@@ -41,9 +41,9 @@ pub struct ServiceUpdate {
     pub publish_port: Option<Option<u16>>,
 }
 
-/// Names must be non-empty and contain no whitespace.
+/// Names are hostname labels, because a service is published under its name.
 pub fn validate_name(name: &str) -> Result<()> {
-    crate::validate_name("service name", name)
+    crate::validate_label("service name", name)
 }
 
 /// Read a publish port as typed: empty means none, otherwise 1-65535.

@@ -8,7 +8,7 @@ mod services;
 use std::time::Duration;
 
 use anyhow::Result;
-use maestro::Store;
+use maestro::{Store, proxy};
 use ratatui::{
     DefaultTerminal, Frame,
     crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
@@ -45,8 +45,13 @@ fn event_loop(terminal: &mut DefaultTerminal, store: &Store) -> Result<()> {
         }
         let ctrl_c =
             key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+        let changes = store.changes();
         if ctrl_c || app.handle_key(key) {
             return Ok(());
+        }
+        if store.changes() != changes {
+            // Something was saved: bring a running proxy up to date with it.
+            proxy::sync(store)?;
         }
     }
 }

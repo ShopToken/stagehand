@@ -1,5 +1,5 @@
 {
-  description = "maestro - a Rust CLI using SQLite, with nginx";
+  description = "maestro - run sets of local services side by side, behind a reverse proxy";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -16,54 +16,12 @@
 
       cargoToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
 
-      # nginx running unprivileged in the foreground, with all of its state
-      # (pid file, temp dirs) under the prefix passed by the wrapper script.
-      nginxConf =
-        pkgs:
-        pkgs.writeText "nginx.conf" ''
-          daemon off;
-          pid nginx.pid;
-          error_log stderr info;
-
-          events { }
-
-          http {
-            include ${pkgs.nginx}/conf/mime.types;
-            default_type application/octet-stream;
-            access_log /dev/stdout;
-
-            client_body_temp_path client_body;
-            proxy_temp_path proxy;
-            fastcgi_temp_path fastcgi;
-            uwsgi_temp_path uwsgi;
-            scgi_temp_path scgi;
-
-            server {
-              listen 127.0.0.1:8080;
-
-              # Placeholder: replace with `root`, `proxy_pass`, etc.
-              location / {
-                default_type text/plain;
-                return 200 "maestro nginx ok\n";
-              }
-            }
-          }
-        '';
-
-      # `maestro-nginx`: start nginx with the config above. State goes in
-      # ./.nginx unless MAESTRO_NGINX_STATE is set. Extra args are passed on
-      # (e.g. `maestro-nginx -t` to check the config).
-      nginxRunner =
-        pkgs:
-        pkgs.writeShellApplication {
-          name = "maestro-nginx";
-          runtimeInputs = [ pkgs.nginx ];
-          text = ''
-            state="''${MAESTRO_NGINX_STATE:-$PWD/.nginx}"
-            mkdir -p "$state"
-            exec nginx -p "$state" -c ${nginxConf pkgs} -e stderr "$@"
-          '';
-        };
+      # Programs maestro runs: nginx is its reverse proxy, dnsmasq its name
+      # server. The package puts them on maestro's PATH.
+      runtimeDeps = pkgs: [
+        pkgs.nginx
+        pkgs.dnsmasq
+      ];
     in
     {
       packages = forAllSystems (pkgs: rec {
@@ -74,20 +32,20 @@
           cargoLock.lockFile = ./Cargo.lock;
 
           # rusqlite links against the nixpkgs sqlite, found via pkg-config.
-          nativeBuildInputs = [ pkgs.pkg-config ];
+          nativeBuildInputs = [
+            pkgs.pkg-config
+            pkgs.makeWrapper
+          ];
           buildInputs = [ pkgs.sqlite ];
+
+          postInstall = ''
+            wrapProgram $out/bin/maestro \
+              --prefix PATH : ${pkgs.lib.makeBinPath (runtimeDeps pkgs)}
+          '';
 
           meta.mainProgram = "maestro";
         };
-        nginx = nginxRunner pkgs;
         default = maestro;
-      });
-
-      apps = forAllSystems (pkgs: {
-        nginx = {
-          type = "app";
-          program = pkgs.lib.getExe (nginxRunner pkgs);
-        };
       });
 
       devShells = forAllSystems (pkgs: {
@@ -100,11 +58,10 @@
             pkgs.rust-analyzer
             pkgs.pkg-config
             pkgs.sqlite # library + `sqlite3` shell
-            pkgs.nginx
-            (nginxRunner pkgs)
             pkgs.git
             pkgs.awscli2 # `aws`
-          ];
+          ]
+          ++ runtimeDeps pkgs;
 
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
         };
