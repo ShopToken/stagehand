@@ -17,18 +17,29 @@ use ratatui::{
 use super::{Action, draw_footer, edit_buffer, field_line, keep_selection_valid, selected_style};
 
 /// The editable fields, in display order.
-const FIELDS: [&str; 5] = ["repo", "deps start", "start", "stop", "deps stop"];
+const FIELDS: [&str; 6] = [
+    "repo",
+    "deps start",
+    "start",
+    "stop",
+    "deps stop",
+    "publish port",
+];
 const REPO: usize = 0;
 /// Width of the label column: the longest label.
-const LABEL_WIDTH: usize = 10;
+const LABEL_WIDTH: usize = 12;
 
-fn field_values(service: &Service) -> [String; 5] {
+fn field_values(service: &Service) -> [String; 6] {
     [
         service.repo.display().to_string(),
         service.deps_start.clone().unwrap_or_default(),
         service.start.clone(),
         service.stop.clone().unwrap_or_default(),
         service.deps_stop.clone().unwrap_or_default(),
+        service
+            .publish_port
+            .map(|port| port.to_string())
+            .unwrap_or_default(),
     ]
 }
 
@@ -36,7 +47,7 @@ fn field_values(service: &Service) -> [String; 5] {
 struct Form {
     name: String,
     creating: bool,
-    values: [String; 5],
+    values: [String; 6],
     /// The repo as it was when the form opened, so an untouched repo isn't
     /// re-validated on save.
     original_repo: String,
@@ -59,15 +70,16 @@ impl Form {
         }
     }
 
-    fn update(&self) -> ServiceUpdate {
-        let [repo, deps_start, start, stop, deps_stop] = self.values.clone();
-        ServiceUpdate {
+    fn update(&self) -> Result<ServiceUpdate> {
+        let [repo, deps_start, start, stop, deps_stop, publish_port] = self.values.clone();
+        Ok(ServiceUpdate {
             repo: (repo != self.original_repo).then(|| PathBuf::from(repo.trim())),
             deps_start: Some(deps_start),
             start: Some(start),
             stop: Some(stop),
             deps_stop: Some(deps_stop),
-        }
+            publish_port: Some(service::parse_publish_port(&publish_port)?),
+        })
     }
 }
 
@@ -78,7 +90,7 @@ enum Mode {
     Browse,
     /// Typing the name of a new service.
     NewName(String),
-    Form(Form),
+    Form(Box<Form>),
     /// Waiting for y/n before deleting this service.
     ConfirmDelete(String),
 }
@@ -122,7 +134,7 @@ impl ServicesScreen {
                         let existing = self.services.iter().find(|s| s.name == buffer);
                         let form = Form::new(buffer.clone(), existing);
                         self.message = None;
-                        self.mode = Mode::Form(form);
+                        self.mode = Mode::Form(Box::new(form));
                     }
                     Err(err) => {
                         self.message = Some(err.to_string());
@@ -136,7 +148,10 @@ impl ServicesScreen {
             },
             Mode::Form(mut form) => match key.code {
                 KeyCode::Esc => {}
-                KeyCode::Enter => match store.service_set(&form.name, &form.update()) {
+                KeyCode::Enter => match form
+                    .update()
+                    .and_then(|update| store.service_set(&form.name, &update))
+                {
                     Ok(Saved::Created) => self.message = Some(format!("created {}", form.name)),
                     Ok(Saved::Updated) => self.message = Some(format!("updated {}", form.name)),
                     Err(err) => {
@@ -182,7 +197,7 @@ impl ServicesScreen {
                 if let Some(service) = self.selected() {
                     let form = Form::new(service.name.clone(), Some(service));
                     self.message = None;
-                    self.mode = Mode::Form(form);
+                    self.mode = Mode::Form(Box::new(form));
                 }
             }
             KeyCode::Char('d') => {

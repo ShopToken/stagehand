@@ -53,6 +53,10 @@ const MIGRATIONS: &[&str] = &[
     // 6: the built-in default deployment, on localhost
     "INSERT INTO deployments (name, ip) VALUES ('default', '127.0.0.1')
      ON CONFLICT (name) DO UPDATE SET ip = excluded.ip;",
+    // 7: the port a reverse proxy publishes each service on
+    "ALTER TABLE services
+         ADD COLUMN publish_port INTEGER CHECK (publish_port BETWEEN 1 AND 65535);
+     CREATE UNIQUE INDEX services_publish_port ON services (publish_port);",
 ];
 
 /// Names of stored things (config values, services, deployments) must be non-empty and

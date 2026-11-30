@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use maestro::deployment::DeploymentUpdate;
 use maestro::loopback::{self, Outcome};
-use maestro::service::ServiceUpdate;
+use maestro::service::{self, ServiceUpdate};
 use maestro::{Saved, Store};
 
 #[derive(Parser)]
@@ -103,6 +103,9 @@ pub enum ServiceCommand {
         /// Command that stops the service's dependencies; "" clears it
         #[arg(long, allow_hyphen_values = true)]
         deps_stop: Option<String>,
+        /// Port a reverse proxy exposes the service on; "" clears it
+        #[arg(long, value_name = "PORT")]
+        publish_port: Option<String>,
     },
     /// List every service
     List,
@@ -180,6 +183,10 @@ pub fn service(store: &Store, command: ServiceCommand) -> Result<()> {
             println!("start\t{}", service.start);
             println!("stop\t{}", optional(service.stop));
             println!("deps-stop\t{}", optional(service.deps_stop));
+            println!(
+                "publish-port\t{}",
+                optional(service.publish_port.map(|port| port.to_string()))
+            );
         }
         ServiceCommand::Set {
             name,
@@ -188,6 +195,7 @@ pub fn service(store: &Store, command: ServiceCommand) -> Result<()> {
             start,
             stop,
             deps_stop,
+            publish_port,
         } => {
             let update = ServiceUpdate {
                 repo,
@@ -195,6 +203,10 @@ pub fn service(store: &Store, command: ServiceCommand) -> Result<()> {
                 start,
                 stop,
                 deps_stop,
+                publish_port: publish_port
+                    .as_deref()
+                    .map(service::parse_publish_port)
+                    .transpose()?,
             };
             match store.service_set(&name, &update)? {
                 Saved::Created => println!("created {name}"),

@@ -23,10 +23,14 @@ pub struct Service {
     pub stop: Option<String>,
     /// Stops the service's dependencies; run after `stop`.
     pub deps_stop: Option<String>,
+    /// Port a reverse proxy exposes this service on. No two services share
+    /// one.
+    pub publish_port: Option<u16>,
 }
 
 /// Changes to apply with [`Store::service_set`]. `None` leaves a field as it
-/// is. For the optional commands, an empty string clears the field.
+/// is. For the optional commands, an empty string clears the field; for the
+/// publish port, `Some(None)` does.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServiceUpdate {
     pub repo: Option<PathBuf>,
@@ -34,6 +38,7 @@ pub struct ServiceUpdate {
     pub start: Option<String>,
     pub stop: Option<String>,
     pub deps_stop: Option<String>,
+    pub publish_port: Option<Option<u16>>,
 }
 
 /// Names must be non-empty and contain no whitespace.
@@ -41,7 +46,18 @@ pub fn validate_name(name: &str) -> Result<()> {
     crate::validate_name("service name", name)
 }
 
-const COLUMNS: &str = "name, repo, deps_start, start, stop, deps_stop";
+/// Read a publish port as typed: empty means none, otherwise 1-65535.
+pub fn parse_publish_port(text: &str) -> Result<Option<u16>> {
+    match text.trim() {
+        "" => Ok(None),
+        text => match text.parse::<u16>() {
+            Ok(port) if port != 0 => Ok(Some(port)),
+            _ => bail!("publish port `{text}` is not a port number (1-65535)"),
+        },
+    }
+}
+
+const COLUMNS: &str = "name, repo, deps_start, start, stop, deps_stop, publish_port";
 
 fn from_row(row: &Row) -> rusqlite::Result<Service> {
     Ok(Service {
@@ -51,6 +67,7 @@ fn from_row(row: &Row) -> rusqlite::Result<Service> {
         start: row.get(3)?,
         stop: row.get(4)?,
         deps_stop: row.get(5)?,
+        publish_port: row.get(6)?,
     })
 }
 
@@ -133,20 +150,50 @@ impl Store {
         let stop = merge_optional(&update.stop, old.and_then(|s| s.stop.as_ref()));
         let deps_stop = merge_optional(&update.deps_stop, old.and_then(|s| s.deps_stop.as_ref()));
 
+        let publish_port = match update.publish_port {
+            Some(port) => port,
+            None => old.and_then(|s| s.publish_port),
+        };
+        if let Some(port) = publish_port {
+            if port == 0 {
+                bail!("the publish port can't be 0");
+            }
+            let taken_by: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT name FROM services WHERE publish_port = ?1 AND name != ?2",
+                    params![port, name],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(other) = taken_by {
+                bail!("publish port {port} is already used by service `{other}`");
+            }
+        }
+
         let repo_text = repo
             .to_str()
             .with_context(|| format!("repo path {} is not valid UTF-8", repo.display()))?;
         self.conn.execute(
             &format!(
-                "INSERT INTO services ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO services ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT (name) DO UPDATE SET
                      repo = excluded.repo,
                      deps_start = excluded.deps_start,
                      start = excluded.start,
                      stop = excluded.stop,
-                     deps_stop = excluded.deps_stop"
+                     deps_stop = excluded.deps_stop,
+                     publish_port = excluded.publish_port"
             ),
-            params![name, repo_text, deps_start, start, stop, deps_stop],
+            params![
+                name,
+                repo_text,
+                deps_start,
+                start,
+                stop,
+                deps_stop,
+                publish_port
+            ],
         )?;
         Ok(if existing.is_some() {
             Saved::Updated
@@ -223,6 +270,7 @@ mod tests {
                 start: Some("cargo run".into()),
                 stop: Some("pkill api".into()),
                 deps_stop: Some("docker compose down".into()),
+                publish_port: Some(Some(8080)),
             },
         )?;
 
@@ -236,6 +284,7 @@ mod tests {
                 start: "cargo run".into(),
                 stop: Some("pkill api".into()),
                 deps_stop: Some("docker compose down".into()),
+                publish_port: Some(8080),
             })
         );
         assert_eq!(fx.store.service_get("missing")?, None);
@@ -285,6 +334,53 @@ mod tests {
             ..Default::default()
         });
         assert!(cleared_start.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn publish_ports_are_optional_unique_and_clearable() -> Result<()> {
+        let fx = Fixture::new()?;
+        fx.create("api")?;
+        fx.create("web")?;
+        let set = |name, port| {
+            fx.store.service_set(
+                name,
+                &ServiceUpdate {
+                    publish_port: Some(port),
+                    ..Default::default()
+                },
+            )
+        };
+        let port = |name| -> Result<Option<u16>> {
+            Ok(fx.store.service_get(name)?.expect("exists").publish_port)
+        };
+
+        assert_eq!(port("api")?, None);
+        set("api", Some(8080))?;
+        // Saving again, or changing something else, keeps it.
+        set("api", Some(8080))?;
+        fx.store.service_set("api", &ServiceUpdate::default())?;
+        assert_eq!(port("api")?, Some(8080));
+
+        let err = set("web", Some(8080)).expect_err("port taken");
+        assert!(format!("{err:#}").contains("already used by service `api`"));
+        assert!(set("web", Some(0)).is_err());
+        assert_eq!(port("web")?, None);
+
+        set("api", None)?;
+        set("web", Some(8080))?;
+        assert_eq!(port("api")?, None);
+        assert_eq!(port("web")?, Some(8080));
+        Ok(())
+    }
+
+    #[test]
+    fn parses_publish_ports() -> Result<()> {
+        assert_eq!(parse_publish_port("")?, None);
+        assert_eq!(parse_publish_port(" 3000 ")?, Some(3000));
+        assert!(parse_publish_port("0").is_err());
+        assert!(parse_publish_port("70000").is_err());
+        assert!(parse_publish_port("http").is_err());
         Ok(())
     }
 
