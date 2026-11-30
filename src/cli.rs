@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use stagehand::daemon::Started;
-use stagehand::deployment::DeploymentUpdate;
+use stagehand::deployment::{DeploymentUpdate, Status};
 use stagehand::loopback::{self, Outcome};
 use stagehand::service::{self, ServiceUpdate};
-use stagehand::{Saved, Store, config, dns, proxy};
+use stagehand::{Saved, Store, config, dns, proxy, runner};
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -90,6 +90,11 @@ pub enum DeploymentCommand {
     List,
     /// Delete a deployment, freeing its name and address
     Delete { name: String },
+    /// Start a deployment: the proxy, then each service's dependencies,
+    /// then every service, with the deployment's address in BASE_SERVICE_IP
+    Up { name: String },
+    /// Stop a deployment's services, leaving their dependencies running
+    Down { name: String },
 }
 
 fn parse_service_branch(text: &str) -> Result<(String, String), String> {
@@ -185,18 +190,7 @@ pub fn default_domain() -> &'static str {
 
 pub fn proxy(store: &Store, command: ProxyCommand) -> Result<()> {
     match command {
-        ProxyCommand::Start => {
-            let port = proxy::port(store)?;
-            match proxy::start(store)? {
-                Started::Started => println!("proxy\tstarted on {}:{port}", proxy::LISTEN),
-                Started::AlreadyRunning => println!("proxy\talready running"),
-            }
-            match dns::start(store)? {
-                Started::Started => println!("dns\tstarted on {}:{}", dns::ADDRESS, dns::PORT),
-                Started::AlreadyRunning => println!("dns\talready running"),
-            }
-            resolver_hint(&dns::domain(store)?);
-        }
+        ProxyCommand::Start => ensure_proxy(store)?,
         ProxyCommand::Stop => {
             let stopped = |was_running| {
                 if was_running {
@@ -326,6 +320,89 @@ pub fn service(store: &Store, command: ServiceCommand) -> Result<()> {
     Ok(())
 }
 
+/// Start the proxy and name server unless they are running, and say so.
+fn ensure_proxy(store: &Store) -> Result<()> {
+    let port = proxy::port(store)?;
+    match proxy::start(store)? {
+        Started::Started => println!("proxy\tstarted on {}:{port}", proxy::LISTEN),
+        Started::AlreadyRunning => println!("proxy\talready running"),
+    }
+    match dns::start(store)? {
+        Started::Started => println!("dns\tstarted on {}:{}", dns::ADDRESS, dns::PORT),
+        Started::AlreadyRunning => println!("dns\talready running"),
+    }
+    resolver_hint(&dns::domain(store)?);
+    Ok(())
+}
+
+fn deployment_up(store: &Store, name: &str) -> Result<()> {
+    let Some(deployment) = store.deployment_get(name)? else {
+        bail!("no deployment named `{name}`");
+    };
+    runner::check_address(&deployment)?;
+    let services = store.service_list()?;
+    ensure_proxy(store)?;
+
+    for service in &services {
+        if service.deps_start.is_some() {
+            println!("deps\t{}\tstarting", service.name);
+            runner::deps_start(&deployment, service)?;
+            println!("deps\t{}\tready", service.name);
+        }
+    }
+
+    // Recorded before the first service starts, so a partly started
+    // deployment can still be brought down.
+    store.deployment_set_status(name, Status::Running)?;
+    let mut failures = 0;
+    for service in &services {
+        let log = runner::log_path(store, name, &service.name);
+        match runner::start(store, &deployment, service) {
+            Ok(Started::Started) => {
+                println!("service\t{}\tstarted\t{}", service.name, log.display())
+            }
+            Ok(Started::AlreadyRunning) => println!("service\t{}\talready running", service.name),
+            Err(err) => {
+                failures += 1;
+                println!("service\t{}\tfailed: {err:#}", service.name);
+            }
+        }
+    }
+
+    let port = proxy::port(store)?;
+    for route in proxy::routes(store)? {
+        if route.deployment == name {
+            println!("{}\t{}", route.url(port), route.upstream);
+        }
+    }
+    if failures > 0 {
+        bail!("{failures} of {} services did not start", services.len());
+    }
+    Ok(())
+}
+
+fn deployment_down(store: &Store, name: &str) -> Result<()> {
+    let Some(deployment) = store.deployment_get(name)? else {
+        bail!("no deployment named `{name}`");
+    };
+    let mut failures = 0;
+    for service in store.service_list()? {
+        match runner::stop(store, &deployment, &service) {
+            Ok(true) => println!("service\t{}\tstopped", service.name),
+            Ok(false) => println!("service\t{}\tnot running", service.name),
+            Err(err) => {
+                failures += 1;
+                println!("service\t{}\tfailed: {err:#}", service.name);
+            }
+        }
+    }
+    if failures > 0 {
+        bail!("{failures} services could not be stopped");
+    }
+    store.deployment_set_status(name, Status::Stopped)?;
+    Ok(())
+}
+
 pub fn deployment(store: &Store, command: DeploymentCommand) -> Result<()> {
     match command {
         DeploymentCommand::Get { name } => {
@@ -373,6 +450,8 @@ pub fn deployment(store: &Store, command: DeploymentCommand) -> Result<()> {
             }
             println!("deleted {name}");
         }
+        DeploymentCommand::Up { name } => deployment_up(store, &name)?,
+        DeploymentCommand::Down { name } => deployment_down(store, &name)?,
     }
     Ok(())
 }

@@ -276,10 +276,16 @@ impl Store {
 
     /// Delete the deployment called `name` and its recorded branches,
     /// freeing its name and address. Returns whether it existed. The default
-    /// deployment can't be deleted.
+    /// deployment can't be deleted, nor can one that is running.
     pub fn deployment_delete(&self, name: &str) -> Result<bool> {
         if name == DEFAULT_NAME {
             bail!("the {DEFAULT_NAME} deployment can't be deleted");
+        }
+        let running = self
+            .deployment_get(name)?
+            .is_some_and(|deployment| deployment.status == Status::Running);
+        if running {
+            bail!("deployment `{name}` is running: bring it down first");
         }
         let deleted = self
             .conn
@@ -514,6 +520,19 @@ mod tests {
         assert_eq!(names, ["default", "alpha", "zeta"]);
         assert_eq!(list[2].branch("web"), "feature-y");
         assert_eq!(list[1].branch("web"), "main");
+        Ok(())
+    }
+
+    #[test]
+    fn a_running_deployment_cant_be_deleted() -> Result<()> {
+        let fx = Fixture::new()?;
+        fx.create("one")?;
+        fx.store.deployment_set_status("one", Status::Running)?;
+        let err = fx.store.deployment_delete("one").expect_err("running");
+        assert!(format!("{err:#}").contains("bring it down first"));
+
+        fx.store.deployment_set_status("one", Status::Stopped)?;
+        assert!(fx.store.deployment_delete("one")?);
         Ok(())
     }
 

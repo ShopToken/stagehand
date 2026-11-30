@@ -27,6 +27,8 @@ const CONFIG_FILE: &str = "nginx.conf";
 /// One published service of one deployment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Route {
+    pub deployment: String,
+    pub service: String,
     /// The name the proxy answers to, such as `bar.foo.ltv.internal`.
     pub host: String,
     /// Where requests for that name go.
@@ -83,6 +85,8 @@ pub fn routes(store: &Store) -> Result<Vec<Route>> {
                 continue;
             }
             routes.push(Route {
+                deployment: deployment.name.clone(),
+                service: service.name.clone(),
                 host: format!("{}.{}.{domain}", service.name, deployment.name),
                 upstream: SocketAddrV4::new(deployment.ip, port),
             });
@@ -310,6 +314,8 @@ mod tests {
     #[test]
     fn the_config_has_a_server_per_route_and_a_fallback() {
         let routes = [Route {
+            deployment: "foo".into(),
+            service: "bar".into(),
             host: "bar.foo.ltv.internal".into(),
             upstream: SocketAddrV4::new(Ipv4Addr::new(127, 42, 0, 1), 7070),
         }];
@@ -324,6 +330,8 @@ mod tests {
     #[test]
     fn urls_leave_out_the_default_port() {
         let route = Route {
+            deployment: "foo".into(),
+            service: "bar".into(),
             host: "bar.foo.ltv.internal".into(),
             upstream: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 7070),
         };

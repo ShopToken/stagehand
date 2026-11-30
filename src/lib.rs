@@ -8,6 +8,7 @@ pub mod deployment;
 pub mod dns;
 pub mod loopback;
 pub mod proxy;
+pub mod runner;
 pub mod service;
 
 use std::path::{Path, PathBuf};
