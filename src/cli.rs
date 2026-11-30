@@ -4,13 +4,13 @@
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use stagehand::daemon::Started;
 use stagehand::deployment::{DeploymentUpdate, Status};
 use stagehand::loopback::{self, Outcome};
 use stagehand::service::{self, ServiceUpdate};
-use stagehand::{Saved, Store, config, dns, proxy, runner};
+use stagehand::{Saved, Store, config, dns, proxy, runner, worktree};
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -91,7 +91,9 @@ pub enum DeploymentCommand {
     /// Delete a deployment, freeing its name and address
     Delete { name: String },
     /// Start a deployment: the proxy, then each service's dependencies,
-    /// then every service, with the deployment's address in BASE_SERVICE_IP
+    /// then every service, with the deployment's address in BASE_SERVICE_IP.
+    /// Each service runs in the checkout of its repo that has the
+    /// deployment's branch; a worktree is created if there is none
     Up { name: String },
     /// Stop a deployment's services, leaving their dependencies running
     Down { name: String },
@@ -340,13 +342,36 @@ fn deployment_up(store: &Store, name: &str) -> Result<()> {
         bail!("no deployment named `{name}`");
     };
     runner::check_address(&deployment)?;
-    let services = store.service_list()?;
+
+    // Each service runs in the checkout that has the deployment's branch
+    // for it. All of them are found, or made, before anything is started.
+    let mut services = Vec::new();
+    for service in store.service_list()? {
+        let branch = deployment.branch(&service.name);
+        let (checkout, origin) = worktree::ensure(store, &service, branch).with_context(|| {
+            format!(
+                "deployment `{name}` runs service `{0}` from branch `{branch}`; to use another, \
+                 run `stagehand deployment set {name} --branch {0}=<branch>`",
+                service.name
+            )
+        })?;
+        let made = match origin {
+            worktree::Origin::Created => "\t(new worktree)",
+            worktree::Origin::Existing => "",
+        };
+        println!(
+            "checkout\t{}\t{branch}\t{}{made}",
+            service.name,
+            checkout.display()
+        );
+        services.push((service, checkout));
+    }
     ensure_proxy(store)?;
 
-    for service in &services {
+    for (service, checkout) in &services {
         if service.deps_start.is_some() {
             println!("deps\t{}\tstarting", service.name);
-            runner::deps_start(&deployment, service)?;
+            runner::deps_start(&deployment, service, checkout)?;
             println!("deps\t{}\tready", service.name);
         }
     }
@@ -355,9 +380,9 @@ fn deployment_up(store: &Store, name: &str) -> Result<()> {
     // deployment can still be brought down.
     store.deployment_set_status(name, Status::Running)?;
     let mut failures = 0;
-    for service in &services {
+    for (service, checkout) in &services {
         let log = runner::log_path(store, name, &service.name);
-        match runner::start(store, &deployment, service) {
+        match runner::start(store, &deployment, service, checkout) {
             Ok(Started::Started) => {
                 println!("service\t{}\tstarted\t{}", service.name, log.display())
             }
@@ -387,7 +412,14 @@ fn deployment_down(store: &Store, name: &str) -> Result<()> {
     };
     let mut failures = 0;
     for service in store.service_list()? {
-        match runner::stop(store, &deployment, &service) {
+        // A stop command runs where the service was started: the checkout
+        // with its branch. Nothing is created to stop a service.
+        let branch = deployment.branch(&service.name);
+        let checkout = worktree::find(&service.repo, branch)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| service.repo.clone());
+        match runner::stop(store, &deployment, &service, &checkout) {
             Ok(true) => println!("service\t{}\tstopped", service.name),
             Ok(false) => println!("service\t{}\tnot running", service.name),
             Err(err) => {

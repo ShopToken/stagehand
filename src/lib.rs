@@ -10,6 +10,7 @@ pub mod loopback;
 pub mod proxy;
 pub mod runner;
 pub mod service;
+pub mod worktree;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

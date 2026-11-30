@@ -1,6 +1,7 @@
 //! Running a deployment's services. Each service's commands run through
-//! `/bin/sh` in the service's repository, with the deployment's address in
-//! the [`IP_ENV`] environment variable.
+//! `/bin/sh` in a checkout of the service's repository (the one with the
+//! deployment's branch, see [`crate::worktree`]), with the deployment's
+//! address in the [`IP_ENV`] environment variable.
 //!
 //! A started service runs in the background in its own process group, so it
 //! outlives stagehand and can be stopped together with everything it
@@ -9,7 +10,7 @@
 
 use std::fs::File;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -57,20 +58,26 @@ pub fn log_path(store: &Store, deployment: &str, service: &str) -> PathBuf {
     state_file(store, deployment, service, "log")
 }
 
-/// `command` set up to run for `service` in `deployment`.
-fn shell(command: &str, deployment: &Deployment, service: &Service) -> Command {
+/// `command` set up to run for `deployment` in `checkout`.
+fn shell(command: &str, deployment: &Deployment, checkout: &Path) -> Command {
     let mut shell = Command::new(SHELL);
     shell
         .arg("-c")
         .arg(command)
-        .current_dir(&service.repo)
+        .current_dir(checkout)
         .env(IP_ENV, deployment.ip.to_string());
     shell
 }
 
 /// Run `command` and wait for it, with its output going to the terminal.
-fn run(what: &str, command: &str, deployment: &Deployment, service: &Service) -> Result<()> {
-    let status = shell(command, deployment, service)
+fn run(
+    what: &str,
+    command: &str,
+    deployment: &Deployment,
+    service: &Service,
+    checkout: &Path,
+) -> Result<()> {
+    let status = shell(command, deployment, checkout)
         .status()
         .with_context(|| format!("running the {what} command of service `{}`", service.name))?;
     if !status.success() {
@@ -84,9 +91,9 @@ fn run(what: &str, command: &str, deployment: &Deployment, service: &Service) ->
 
 /// Run the service's dependency start command, if it has one, and wait for
 /// it to finish. Returns whether there was one.
-pub fn deps_start(deployment: &Deployment, service: &Service) -> Result<bool> {
+pub fn deps_start(deployment: &Deployment, service: &Service, checkout: &Path) -> Result<bool> {
     match &service.deps_start {
-        Some(command) => run("deps start", command, deployment, service).map(|()| true),
+        Some(command) => run("deps start", command, deployment, service, checkout).map(|()| true),
         None => Ok(false),
     }
 }
@@ -115,9 +122,14 @@ pub fn running(store: &Store, deployment: &str, service: &str) -> Option<u32> {
     group_alive(pid).then_some(pid)
 }
 
-/// Start `service` for `deployment` in the background, unless it is already
-/// running. Fails if the command exits straight away.
-pub fn start(store: &Store, deployment: &Deployment, service: &Service) -> Result<Started> {
+/// Start `service` for `deployment` in the background, in `checkout`, unless
+/// it is already running. Fails if the command exits straight away.
+pub fn start(
+    store: &Store,
+    deployment: &Deployment,
+    service: &Service,
+    checkout: &Path,
+) -> Result<Started> {
     if running(store, &deployment.name, &service.name).is_some() {
         return Ok(Started::AlreadyRunning);
     }
@@ -130,7 +142,7 @@ pub fn start(store: &Store, deployment: &Deployment, service: &Service) -> Resul
         .open(&log_path)
         .with_context(|| format!("opening {}", log_path.display()))?;
 
-    let mut child = shell(&service.start, deployment, service)
+    let mut child = shell(&service.start, deployment, checkout)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)
@@ -162,14 +174,19 @@ pub fn start(store: &Store, deployment: &Deployment, service: &Service) -> Resul
     Ok(Started::Started)
 }
 
-/// Stop `service` in `deployment`: run its stop command if it has one, then
+/// Stop `service` in `deployment`: run its stop command (in `checkout`) if it has one, then
 /// end whatever is left of the processes it was started with. Its
 /// dependencies are left running. Returns whether anything was stopped.
-pub fn stop(store: &Store, deployment: &Deployment, service: &Service) -> Result<bool> {
+pub fn stop(
+    store: &Store,
+    deployment: &Deployment,
+    service: &Service,
+    checkout: &Path,
+) -> Result<bool> {
     let pid = running(store, &deployment.name, &service.name);
     let mut stopped = pid.is_some();
     if let Some(command) = &service.stop {
-        run("stop", command, deployment, service)?;
+        run("stop", command, deployment, service, checkout)?;
         stopped = true;
     }
     if let Some(pid) = pid {
@@ -238,21 +255,21 @@ mod tests {
 
         assert_eq!(running(&fx.store, DEFAULT_NAME, "api"), None);
         assert_eq!(
-            start(&fx.store, &fx.deployment, &service)?,
+            start(&fx.store, &fx.deployment, &service, &service.repo)?,
             Started::Started
         );
         assert!(running(&fx.store, DEFAULT_NAME, "api").is_some());
         assert_eq!(
-            start(&fx.store, &fx.deployment, &service)?,
+            start(&fx.store, &fx.deployment, &service, &service.repo)?,
             Started::AlreadyRunning
         );
         let log = std::fs::read_to_string(log_path(&fx.store, DEFAULT_NAME, "api"))?;
         let repo = service.repo.display().to_string();
         assert_eq!(log.trim(), format!("{repo} 127.0.0.1"));
 
-        assert!(stop(&fx.store, &fx.deployment, &service)?);
+        assert!(stop(&fx.store, &fx.deployment, &service, &service.repo)?);
         assert_eq!(running(&fx.store, DEFAULT_NAME, "api"), None);
-        assert!(!stop(&fx.store, &fx.deployment, &service)?);
+        assert!(!stop(&fx.store, &fx.deployment, &service, &service.repo)?);
         Ok(())
     }
 
@@ -267,7 +284,7 @@ mod tests {
             },
         )?;
 
-        let err = start(&fx.store, &fx.deployment, &service).expect_err("exits");
+        let err = start(&fx.store, &fx.deployment, &service, &service.repo).expect_err("exits");
         assert!(format!("{err:#}").contains("exited as soon as it started"));
         assert_eq!(running(&fx.store, DEFAULT_NAME, "api"), None);
         Ok(())
@@ -293,13 +310,13 @@ mod tests {
             },
         )?;
 
-        assert!(!deps_start(&fx.deployment, &plain)?);
-        assert!(deps_start(&fx.deployment, &full)?);
+        assert!(!deps_start(&fx.deployment, &plain, &plain.repo)?);
+        assert!(deps_start(&fx.deployment, &full, &full.repo)?);
         let marker = std::fs::read_to_string(full.repo.join("deps-started"))?;
         assert_eq!(marker.trim(), "127.0.0.1");
 
-        start(&fx.store, &fx.deployment, &full)?;
-        assert!(stop(&fx.store, &fx.deployment, &full)?);
+        start(&fx.store, &fx.deployment, &full, &full.repo)?;
+        assert!(stop(&fx.store, &fx.deployment, &full, &full.repo)?);
         assert!(full.repo.join("stop-ran").exists());
         assert_eq!(running(&fx.store, DEFAULT_NAME, "full"), None);
         Ok(())
@@ -316,7 +333,7 @@ mod tests {
                 ..Default::default()
             },
         )?;
-        assert!(deps_start(&fx.deployment, &service).is_err());
+        assert!(deps_start(&fx.deployment, &service, &service.repo).is_err());
         Ok(())
     }
 

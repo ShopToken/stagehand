@@ -37,6 +37,8 @@
             pkgs.makeWrapper
           ];
           buildInputs = [ pkgs.sqlite ];
+          # The worktree tests run git.
+          nativeCheckInputs = [ pkgs.git ];
 
           postInstall = ''
             wrapProgram $out/bin/stagehand \
