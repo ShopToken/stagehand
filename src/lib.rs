@@ -63,6 +63,18 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE services
          ADD COLUMN publish_port INTEGER CHECK (publish_port BETWEEN 1 AND 65535);
      CREATE UNIQUE INDEX services_publish_port ON services (publish_port);",
+    // 8: the default deployment moves off localhost to the first of
+    // stagehand's addresses; a deployment already there moves to a free one
+    "UPDATE deployments
+        SET ip = (SELECT column1
+                    FROM (VALUES ('127.42.0.2'), ('127.42.0.3'), ('127.42.0.4'),
+                                 ('127.42.0.5'), ('127.42.0.6'), ('127.42.0.7'),
+                                 ('127.42.0.8'), ('127.42.0.9'), ('127.42.0.10'))
+                   WHERE column1 NOT IN (SELECT ip FROM deployments)
+                   ORDER BY length(column1), column1
+                   LIMIT 1)
+      WHERE ip = '127.42.0.1' AND name != 'default';
+     UPDATE deployments SET ip = '127.42.0.1' WHERE name = 'default';",
 ];
 
 /// Names of config values must be non-empty and contain no whitespace. `what` names the kind of thing in the error.
@@ -256,6 +268,39 @@ mod tests {
         assert!(!table_exists(&store, "notes")?);
         store.config_set("custom", "value")?;
         assert_eq!(store.config_get("custom")?.as_deref(), Some("value"));
+        Ok(())
+    }
+
+    #[test]
+    fn moving_the_default_deployment_displaces_whoever_had_its_address() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("stagehand.db");
+
+        // A database from before migration 8: default on localhost, and two
+        // deployments on the first two addresses.
+        let conn = Connection::open(&path)?;
+        for sql in &MIGRATIONS[..7] {
+            conn.execute_batch(sql)?;
+        }
+        conn.execute_batch(
+            "INSERT INTO deployments (name, ip) VALUES ('one', '127.42.0.1'), ('two', '127.42.0.2');",
+        )?;
+        conn.pragma_update(None, "user_version", 7)?;
+        drop(conn);
+
+        let store = Store::open(&path)?;
+        let ips: Vec<(String, String)> = store
+            .deployment_list()?
+            .into_iter()
+            .map(|deployment| (deployment.name, deployment.ip.to_string()))
+            .collect();
+        let expected = [
+            ("default", "127.42.0.1"),
+            ("one", "127.42.0.3"),
+            ("two", "127.42.0.2"),
+        ]
+        .map(|(name, ip)| (name.to_string(), ip.to_string()));
+        assert_eq!(ips, expected);
         Ok(())
     }
 

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 use crate::daemon::Started;
-use crate::deployment::{DEFAULT_IP, Deployment, IP_ENV};
+use crate::deployment::{Deployment, IP_ENV};
 use crate::service::Service;
 use crate::{Store, loopback};
 
@@ -32,10 +32,10 @@ const START_CHECK: Duration = Duration::from_millis(500);
 const STOP_WAIT: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(50);
 
-/// Fail unless the deployment's address exists on this machine. Every
-/// address but localhost has to be assigned by `stagehand setup`.
+/// Fail unless the deployment's address exists on this machine, which it
+/// does once `stagehand setup` has assigned it.
 pub fn check_address(deployment: &Deployment) -> Result<()> {
-    if deployment.ip != DEFAULT_IP && !loopback::assigned()?.contains(&deployment.ip) {
+    if !loopback::assigned()?.contains(&deployment.ip) {
         bail!(
             "address {} of deployment `{}` isn't assigned to this machine: run `stagehand setup`",
             deployment.ip,
@@ -265,7 +265,7 @@ mod tests {
         );
         let log = std::fs::read_to_string(log_path(&fx.store, DEFAULT_NAME, "api"))?;
         let repo = service.repo.display().to_string();
-        assert_eq!(log.trim(), format!("{repo} 127.0.0.1"));
+        assert_eq!(log.trim(), format!("{repo} {}", fx.deployment.ip));
 
         assert!(stop(&fx.store, &fx.deployment, &service, &service.repo)?);
         assert_eq!(running(&fx.store, DEFAULT_NAME, "api"), None);
@@ -313,7 +313,7 @@ mod tests {
         assert!(!deps_start(&fx.deployment, &plain, &plain.repo)?);
         assert!(deps_start(&fx.deployment, &full, &full.repo)?);
         let marker = std::fs::read_to_string(full.repo.join("deps-started"))?;
-        assert_eq!(marker.trim(), "127.0.0.1");
+        assert_eq!(marker.trim(), fx.deployment.ip.to_string());
 
         start(&fx.store, &fx.deployment, &full, &full.repo)?;
         assert!(stop(&fx.store, &fx.deployment, &full, &full.repo)?);
@@ -335,11 +335,5 @@ mod tests {
         )?;
         assert!(deps_start(&fx.deployment, &service, &service.repo).is_err());
         Ok(())
-    }
-
-    #[test]
-    fn the_default_address_needs_no_setup() -> Result<()> {
-        let fx = Fixture::new()?;
-        check_address(&fx.deployment)
     }
 }

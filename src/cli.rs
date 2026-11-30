@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use stagehand::daemon::Started;
-use stagehand::deployment::{DeploymentUpdate, Status};
+use stagehand::deployment::{self, DeploymentUpdate, Status};
 use stagehand::loopback::{self, Outcome};
 use stagehand::service::{self, ServiceUpdate};
 use stagehand::{Saved, Store, config, dns, proxy, runner, worktree};
@@ -77,8 +77,9 @@ pub enum DeploymentCommand {
     /// Create a deployment, or change the given settings of an existing one
     Set {
         name: String,
-        /// Loopback address to use, from 127.42.0.1-10 [default for a new
-        /// deployment: the first free one]
+        /// Loopback address to use, from 127.42.0.2-10 [default for a new
+        /// deployment: the first free one]. 127.0.0.1 is accepted but not
+        /// recommended
         #[arg(long)]
         ip: Option<Ipv4Addr>,
         /// Deploy SERVICE from BRANCH; repeat for several services. An empty
@@ -472,6 +473,9 @@ pub fn deployment(store: &Store, command: DeploymentCommand) -> Result<()> {
                 branches: branch,
             };
             let saved = store.deployment_set(&name, &update)?;
+            if let Some(warning) = update.ip.and_then(deployment::address_warning) {
+                eprintln!("warning: {warning}");
+            }
             let ip = store.deployment_get(&name)?.map(|deployment| deployment.ip);
             match (saved, ip) {
                 (Saved::Created, Some(ip)) => println!("created {name} on {ip}"),

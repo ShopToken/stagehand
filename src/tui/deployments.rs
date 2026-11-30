@@ -159,12 +159,23 @@ impl DeploymentsScreen {
             Mode::Form(mut form) => match key.code {
                 KeyCode::Esc => {}
                 KeyCode::Enter => {
-                    let saved = form
-                        .update()
-                        .and_then(|update| store.deployment_set(&form.name, &update));
+                    let update = form.update();
+                    // Shown with the outcome when the chosen address is a poor one.
+                    let warning = update
+                        .as_ref()
+                        .ok()
+                        .and_then(|update| update.ip)
+                        .and_then(deployment::address_warning)
+                        .map(|warning| format!(" (warning: {warning})"))
+                        .unwrap_or_default();
+                    let saved = update.and_then(|update| store.deployment_set(&form.name, &update));
                     match saved {
-                        Ok(Saved::Created) => self.message = Some(format!("created {}", form.name)),
-                        Ok(Saved::Updated) => self.message = Some(format!("updated {}", form.name)),
+                        Ok(Saved::Created) => {
+                            self.message = Some(format!("created {}{warning}", form.name))
+                        }
+                        Ok(Saved::Updated) => {
+                            self.message = Some(format!("updated {}{warning}", form.name))
+                        }
                         Err(err) => {
                             form.error = Some(format!("{err:#}"));
                             self.mode = Mode::Form(form);

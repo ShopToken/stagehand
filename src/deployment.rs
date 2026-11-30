@@ -2,10 +2,14 @@
 //! address. Each deployment can pin any service to a branch; a service with
 //! no branch recorded uses [`DEFAULT_BRANCH`].
 //!
-//! There is always a deployment called [`DEFAULT_NAME`] on [`DEFAULT_IP`]
-//! (localhost). It is created by a migration, can't be deleted, and can't
-//! move to another address. Unlike the others it needs no `stagehand setup`,
-//! because 127.0.0.1 always exists.
+//! There is always a deployment called [`DEFAULT_NAME`] on [`DEFAULT_IP`],
+//! the first of stagehand's addresses, which is reserved for it. It is
+//! created by a migration and can't be deleted.
+//!
+//! stagehand never puts a deployment on 127.0.0.1 itself, because anything
+//! else running on the machine may already be using its ports there. One can
+//! be put there explicitly; [`address_warning`] says why that isn't
+//! recommended.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -24,9 +28,19 @@ pub const DEFAULT_BRANCH: &str = "main";
 /// Name of the deployment that always exists.
 pub const DEFAULT_NAME: &str = "default";
 
-/// Address of the deployment that always exists. Keep in step with the
-/// migration that creates it.
-pub const DEFAULT_IP: Ipv4Addr = Ipv4Addr::LOCALHOST;
+/// Address of the deployment that always exists: the first of stagehand's
+/// addresses, never given to another deployment. Keep in step with the
+/// migration that puts it there.
+pub const DEFAULT_IP: Ipv4Addr = Ipv4Addr::new(127, 42, 0, 1);
+
+/// Why `ip` is a poor choice for a deployment, if it is one. Shown when
+/// someone chooses it.
+pub fn address_warning(ip: Ipv4Addr) -> Option<&'static str> {
+    (ip == Ipv4Addr::LOCALHOST).then_some(
+        "127.0.0.1 is not recommended for a deployment: it may conflict with other services \
+         running on this machine",
+    )
+}
 
 /// Environment variable that carries a deployment's address to every command
 /// stagehand runs for it, so service commands can bind to it without naming it.
@@ -189,18 +203,20 @@ impl Store {
             .collect();
         let pool = loopback::addresses();
 
-        if name == DEFAULT_NAME && update.ip.is_some_and(|ip| ip != DEFAULT_IP) {
-            bail!("the {DEFAULT_NAME} deployment always uses {DEFAULT_IP}");
-        }
-        let requested_ip = if name == DEFAULT_NAME {
-            None
-        } else {
-            update.ip
-        };
-
-        let ip = match (requested_ip, &existing) {
+        let ip = match (update.ip, &existing) {
             (Some(ip), _) => {
-                if !pool.contains(&ip) {
+                // Localhost is never handed out, but can be asked for.
+                let reserved = ip == DEFAULT_IP;
+                if name == DEFAULT_NAME && !reserved && ip != Ipv4Addr::LOCALHOST {
+                    bail!(
+                        "the {DEFAULT_NAME} deployment uses {DEFAULT_IP} (or {}, if you insist)",
+                        Ipv4Addr::LOCALHOST
+                    );
+                }
+                if name != DEFAULT_NAME && reserved {
+                    bail!("{ip} is reserved for the {DEFAULT_NAME} deployment");
+                }
+                if !pool.contains(&ip) && ip != Ipv4Addr::LOCALHOST {
                     bail!(
                         "{ip} is not one of stagehand's addresses ({} to {})",
                         pool[0],
@@ -216,7 +232,9 @@ impl Store {
             (None, None) => pool
                 .iter()
                 .copied()
-                .find(|ip| others.iter().all(|deployment| deployment.ip != *ip))
+                .find(|ip| {
+                    *ip != DEFAULT_IP && others.iter().all(|deployment| deployment.ip != *ip)
+                })
                 .context("every stagehand address is in use; delete a deployment to free one")?,
         };
 
@@ -355,8 +373,9 @@ mod tests {
         let one = fx.create("one")?;
         let two = fx.create("two")?;
 
-        assert_eq!((one.ip, one.status), (ip(1), Status::Stopped));
-        assert_eq!(two.ip, ip(2));
+        // The first address is the default deployment's.
+        assert_eq!((one.ip, one.status), (ip(2), Status::Stopped));
+        assert_eq!(two.ip, ip(3));
         assert!(one.branches.is_empty());
         assert_eq!(fx.store.deployment_get("missing")?, None);
         Ok(())
@@ -427,9 +446,12 @@ mod tests {
             fx.store.deployment_set(name, &update)
         };
 
-        let taken = with_ip("two", ip(1)).expect_err("address in use");
+        let taken = with_ip("two", ip(2)).expect_err("address in use");
         assert!(format!("{taken:#}").contains("already used by deployment `one`"));
-        assert!(with_ip("two", Ipv4Addr::new(127, 0, 0, 1)).is_err());
+        // The first address is reserved for the default deployment.
+        let reserved = with_ip("two", ip(1)).expect_err("reserved");
+        assert!(format!("{reserved:#}").contains("reserved for the default deployment"));
+        assert!(with_ip("two", Ipv4Addr::new(127, 0, 0, 2)).is_err());
         assert!(with_ip("two", ip(11)).is_err());
         assert_eq!(fx.store.deployment_get("two")?, None);
 
@@ -442,9 +464,10 @@ mod tests {
     }
 
     #[test]
-    fn runs_out_of_addresses_after_ten() -> Result<()> {
+    fn runs_out_of_addresses_after_nine_more() -> Result<()> {
         let fx = Fixture::new()?;
-        for n in 1..=loopback::ADDRESS_COUNT {
+        // The first address belongs to the default deployment.
+        for n in 2..=loopback::ADDRESS_COUNT {
             fx.create(&format!("d{n}"))?;
         }
 
@@ -470,7 +493,7 @@ mod tests {
         // Same name again: a fresh deployment on the freed address, with none
         // of the old one's branches.
         let again = fx.create("one")?;
-        assert_eq!(again.ip, ip(1));
+        assert_eq!(again.ip, ip(2));
         assert!(again.branches.is_empty());
         Ok(())
     }
@@ -524,6 +547,41 @@ mod tests {
     }
 
     #[test]
+    fn localhost_is_only_used_when_asked_for() -> Result<()> {
+        let fx = Fixture::new()?;
+        let with_ip = |name: &str, ip| {
+            let update = DeploymentUpdate {
+                ip: Some(ip),
+                branches: Vec::new(),
+            };
+            fx.store.deployment_set(name, &update)
+        };
+        assert!(address_warning(Ipv4Addr::LOCALHOST).is_some());
+        assert!(address_warning(ip(2)).is_none());
+
+        // Asked for: allowed, for the default deployment or any other, but
+        // only one at a time.
+        assert_eq!(with_ip(DEFAULT_NAME, Ipv4Addr::LOCALHOST)?, Saved::Updated);
+        let taken = with_ip("one", Ipv4Addr::LOCALHOST).expect_err("in use");
+        assert!(format!("{taken:#}").contains("already used by deployment `default`"));
+
+        // The default's own address stays reserved while it is away.
+        assert!(with_ip("one", ip(1)).is_err());
+        assert_eq!(fx.create("one")?.ip, ip(2));
+        assert_eq!(with_ip(DEFAULT_NAME, DEFAULT_IP)?, Saved::Updated);
+
+        assert_eq!(with_ip("one", Ipv4Addr::LOCALHOST)?, Saved::Updated);
+        // Never handed out.
+        for n in 3..=loopback::ADDRESS_COUNT {
+            fx.create(&format!("d{n}"))?;
+        }
+        let all = fx.store.deployment_list()?;
+        let on_localhost = all.iter().filter(|d| d.ip == Ipv4Addr::LOCALHOST).count();
+        assert_eq!(on_localhost, 1);
+        Ok(())
+    }
+
+    #[test]
     fn a_running_deployment_cant_be_deleted() -> Result<()> {
         let fx = Fixture::new()?;
         fx.create("one")?;
@@ -537,12 +595,13 @@ mod tests {
     }
 
     #[test]
-    fn the_default_deployment_always_exists_on_localhost() -> Result<()> {
+    fn the_default_deployment_always_exists_on_the_first_address() -> Result<()> {
+        assert_eq!(DEFAULT_IP, loopback::addresses()[0]);
         let fx = Fixture::new()?;
 
         let default = fx.store.deployment_get(DEFAULT_NAME)?.expect("built in");
 
-        assert_eq!(default.ip, Ipv4Addr::new(127, 0, 0, 1));
+        assert_eq!(default.ip, ip(1));
         assert_eq!(default.status, Status::Stopped);
         assert_eq!(default.branch("api"), "main");
         Ok(())
@@ -560,7 +619,7 @@ mod tests {
         };
 
         assert!(fx.store.deployment_delete(DEFAULT_NAME).is_err());
-        assert!(move_to(ip(1)).is_err());
+        assert!(move_to(ip(2)).is_err());
         // Re-stating its own address is fine.
         assert_eq!(move_to(DEFAULT_IP)?, Saved::Updated);
         assert_eq!(

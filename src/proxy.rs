@@ -1,4 +1,5 @@
-//! The reverse proxy: an nginx that listens on localhost on the configured
+//! The reverse proxy: an nginx that listens on localhost (an address no
+//! deployment uses unless it is put there on purpose) on the configured
 //! port (`proxy.port`, by default 8000) and serves each published service of
 //! each deployment under its own name:
 //!
@@ -45,9 +46,8 @@ impl Route {
     }
 }
 
-/// The configured port the proxy listens on. It can't be a port a service
-/// publishes, because the default deployment's services listen on the same
-/// address as the proxy.
+/// The configured port the proxy listens on. When a deployment has been put
+/// on the proxy's own address, it can't be a port a service publishes.
 pub fn port(store: &Store) -> Result<u16> {
     let text = store
         .config_get("proxy.port")?
@@ -56,12 +56,17 @@ pub fn port(store: &Store) -> Result<u16> {
         Ok(port) if port != 0 => port,
         _ => bail!("config value proxy.port `{text}` is not a port number (1-65535)"),
     };
-    let services = store.service_list()?;
-    if let Some(service) = services.iter().find(|s| s.publish_port == Some(port)) {
-        bail!(
-            "proxy.port {port} is also the publish port of service `{}`; change one of them",
-            service.name
-        );
+    let deployments = store.deployment_list()?;
+    if let Some(deployment) = deployments.iter().find(|d| d.ip == LISTEN) {
+        let services = store.service_list()?;
+        if let Some(service) = services.iter().find(|s| s.publish_port == Some(port)) {
+            bail!(
+                "proxy.port {port} is also the publish port of service `{}`, and deployment \
+                 `{}` runs it on the proxy's address {LISTEN}; change one of them",
+                service.name,
+                deployment.name
+            );
+        }
     }
     Ok(port)
 }
@@ -277,10 +282,10 @@ mod tests {
             .map(|route| (route.host, route.upstream.to_string()))
             .collect();
         let expected = [
-            ("api.default.ltv.internal", "127.0.0.1:3100"),
-            ("bar.default.ltv.internal", "127.0.0.1:7070"),
-            ("api.foo.ltv.internal", "127.42.0.1:3100"),
-            ("bar.foo.ltv.internal", "127.42.0.1:7070"),
+            ("api.default.ltv.internal", "127.42.0.1:3100"),
+            ("bar.default.ltv.internal", "127.42.0.1:7070"),
+            ("api.foo.ltv.internal", "127.42.0.2:3100"),
+            ("bar.foo.ltv.internal", "127.42.0.2:7070"),
         ]
         .map(|(host, upstream)| (host.to_string(), upstream.to_string()));
         assert_eq!(routes, expected);
@@ -303,11 +308,21 @@ mod tests {
         assert_eq!(port(&store)?, 8000);
         store.config_set("proxy.port", "8080")?;
         assert_eq!(port(&store)?, 8080);
-        // 7070 is published by a service.
-        for bad in ["0", "http", "70000", "7070"] {
+        for bad in ["0", "http", "70000"] {
             store.config_set("proxy.port", bad)?;
             assert!(port(&store).is_err(), "{bad}");
         }
+
+        // A published port is fine, until a deployment shares the proxy's
+        // address.
+        store.config_set("proxy.port", "7070")?;
+        assert_eq!(port(&store)?, 7070);
+        let on_localhost = DeploymentUpdate {
+            ip: Some(LISTEN),
+            ..Default::default()
+        };
+        store.deployment_set("local", &on_localhost)?;
+        assert!(port(&store).is_err());
         Ok(())
     }
 
