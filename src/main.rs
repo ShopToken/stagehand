@@ -1,6 +1,6 @@
 use anyhow::Result;
 use clap::Parser;
-use maestro::{Store, dns, proxy};
+use stagehand::{Store, dns, proxy};
 
 mod cli;
 mod tui;
@@ -24,7 +24,7 @@ fn main() -> Result<()> {
     match args.command {
         Command::Tui => tui::run(&open_store()?),
         Command::Setup { remove } => {
-            // As root (`sudo maestro setup`) the database is left alone, so
+            // As root (`sudo stagehand setup`) the database is left alone, so
             // it doesn't end up with files only root can write.
             let domain = if running_as_root() {
                 let domain = cli::default_domain();

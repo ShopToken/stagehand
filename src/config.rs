@@ -13,7 +13,7 @@ use crate::Store;
 pub const DEFAULTS: &[(&str, &str)] = &[
     // Suffix for locally resolved service names.
     ("dns.domain", "ltv.internal"),
-    // Base of maestro's loopback block: addresses are handed out counting up
+    // Base of stagehand's loopback block: addresses are handed out counting up
     // from the one after this. Must match `loopback::START`.
     ("ip.start", "127.42.0.0"),
     // Port the reverse proxy listens on, on 127.0.0.1. Not 80: binding a
@@ -107,7 +107,7 @@ mod tests {
 
     fn store() -> Result<(tempfile::TempDir, Store)> {
         let dir = tempfile::tempdir()?;
-        let store = Store::open(&dir.path().join("maestro.db"))?;
+        let store = Store::open(&dir.path().join("stagehand.db"))?;
         Ok((dir, store))
     }
 

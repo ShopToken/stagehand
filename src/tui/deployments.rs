@@ -4,9 +4,6 @@
 use std::net::Ipv4Addr;
 
 use anyhow::{Context, Result};
-use maestro::deployment::{self, DEFAULT_BRANCH, DEFAULT_NAME, Deployment, DeploymentUpdate};
-use maestro::service::Service;
-use maestro::{Saved, Store};
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent},
@@ -14,6 +11,9 @@ use ratatui::{
     text::Line,
     widgets::{Block, List, ListItem, ListState, Paragraph},
 };
+use stagehand::deployment::{self, DEFAULT_BRANCH, DEFAULT_NAME, Deployment, DeploymentUpdate};
+use stagehand::service::Service;
+use stagehand::{Saved, Store};
 
 use super::{Action, draw_footer, edit_buffer, field_line, keep_selection_valid, selected_style};
 
@@ -243,7 +243,7 @@ impl DeploymentsScreen {
         let list = List::new(items)
             .block(
                 Block::bordered()
-                    .title(" maestro deployments ")
+                    .title(" stagehand deployments ")
                     .title_bottom(" a add · e edit · d delete · esc back "),
             )
             .highlight_style(selected_style());

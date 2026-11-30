@@ -1,4 +1,4 @@
-//! Shared core for maestro, used by both the CLI and the TUI: state storage,
+//! Shared core for stagehand, used by both the CLI and the TUI: state storage,
 //! loopback address management, and the reverse proxy and name server in
 //! front of the services.
 
@@ -115,7 +115,7 @@ pub enum Saved {
 /// How long a connection waits on another process's write lock before failing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Handle to maestro's state database.
+/// Handle to stagehand's state database.
 pub struct Store {
     conn: Connection,
     /// The directory the database is in.
@@ -123,10 +123,10 @@ pub struct Store {
 }
 
 impl Store {
-    /// The default database location: `~/.maestro/maestro.db`.
+    /// The default database location: `~/.stagehand/stagehand.db`.
     pub fn default_path() -> Result<PathBuf> {
         let home = std::env::home_dir().context("could not determine the home directory")?;
-        Ok(home.join(".maestro").join("maestro.db"))
+        Ok(home.join(".stagehand").join("stagehand.db"))
     }
 
     /// Open the database at `path`, creating it (and its parent directory) if
@@ -152,8 +152,8 @@ impl Store {
         Ok(Self { conn, dir })
     }
 
-    /// The directory the database is in, where maestro keeps the rest of its
-    /// state (by default `~/.maestro`).
+    /// The directory the database is in, where stagehand keeps the rest of its
+    /// state (by default `~/.stagehand`).
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -175,8 +175,8 @@ fn migrate(conn: &mut Connection) -> Result<()> {
 
     if current > latest {
         bail!(
-            "database schema version {current} is newer than this build of maestro supports \
-             ({latest}); upgrade maestro"
+            "database schema version {current} is newer than this build of stagehand supports \
+             ({latest}); upgrade stagehand"
         );
     }
 
@@ -205,7 +205,7 @@ mod tests {
     #[test]
     fn creates_the_parent_directory_and_the_schema() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("nested").join("maestro.db");
+        let path = dir.path().join("nested").join("stagehand.db");
 
         let store = Store::open(&path)?;
 
@@ -220,7 +220,7 @@ mod tests {
     #[test]
     fn reopening_keeps_data_and_schema_version() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("maestro.db");
+        let path = dir.path().join("stagehand.db");
 
         Store::open(&path)?.config_set("kept", "yes")?;
         let store = Store::open(&path)?;
@@ -240,7 +240,7 @@ mod tests {
     #[test]
     fn upgrades_a_database_from_an_older_schema() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("maestro.db");
+        let path = dir.path().join("stagehand.db");
 
         // A database as the first version left it: migration 1 only, with a
         // note in it.
@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn two_handles_can_share_one_database() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("maestro.db");
+        let path = dir.path().join("stagehand.db");
 
         let a = Store::open(&path)?;
         let b = Store::open(&path)?;
@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn refuses_a_database_from_a_newer_build() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let path = dir.path().join("maestro.db");
+        let path = dir.path().join("stagehand.db");
 
         Store::open(&path)?.conn.pragma_update(
             None,

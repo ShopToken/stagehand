@@ -1,4 +1,4 @@
-//! Services: named units maestro can start and stop. Each one lives in a git
+//! Services: named units stagehand can start and stop. Each one lives in a git
 //! repository on the local filesystem and has shell commands for starting and
 //! stopping itself and the things it depends on.
 
@@ -234,7 +234,7 @@ mod tests {
     impl Fixture {
         fn new() -> Result<Self> {
             let dir = tempfile::tempdir()?;
-            let store = Store::open(&dir.path().join("maestro.db"))?;
+            let store = Store::open(&dir.path().join("stagehand.db"))?;
             Ok(Self { dir, store })
         }
 

@@ -3,7 +3,7 @@
 //! `ltv.internal`) with `127.0.0.1`, where the reverse proxy listens.
 //!
 //! macOS only sends it queries for that domain, through the file
-//! `/etc/resolver/<domain>` that `maestro setup` installs. Lookups of other
+//! `/etc/resolver/<domain>` that `stagehand setup` installs. Lookups of other
 //! names never touch it, and while it isn't running names under the domain
 //! simply fail to resolve.
 
@@ -60,7 +60,7 @@ fn daemon(store: &Store) -> Daemon {
 fn render(domain: &str, dir: &Path) -> Result<String> {
     let dir = path_text(dir)?;
     Ok(format!(
-        "# Written by maestro; changes are overwritten.\n\
+        "# Written by stagehand; changes are overwritten.\n\
          port={PORT}\n\
          listen-address={ADDRESS}\n\
          bind-interfaces\n\
@@ -115,16 +115,16 @@ pub fn sync(store: &Store) -> Result<()> {
     Ok(())
 }
 
-/// The file that tells macOS to resolve `domain` through maestro's dnsmasq.
+/// The file that tells macOS to resolve `domain` through stagehand's dnsmasq.
 pub fn resolver_path(domain: &str) -> PathBuf {
     Path::new(RESOLVER_DIR).join(domain)
 }
 
 fn resolver_contents() -> String {
-    format!("# Written by maestro setup.\nnameserver {ADDRESS}\nport {PORT}\n")
+    format!("# Written by stagehand setup.\nnameserver {ADDRESS}\nport {PORT}\n")
 }
 
-/// Whether macOS is set up to resolve `domain` through maestro's dnsmasq.
+/// Whether macOS is set up to resolve `domain` through stagehand's dnsmasq.
 pub fn resolver_ready(domain: &str) -> bool {
     std::fs::read_to_string(resolver_path(domain))
         .is_ok_and(|current| current == resolver_contents())
@@ -138,7 +138,7 @@ pub fn install_resolver(domain: &str) -> Result<Outcome> {
     if resolver_ready(domain) {
         return Ok(Outcome::Unchanged);
     }
-    let staged = std::env::temp_dir().join(format!("maestro-resolver-{}", std::process::id()));
+    let staged = std::env::temp_dir().join(format!("stagehand-resolver-{}", std::process::id()));
     std::fs::write(&staged, resolver_contents())
         .with_context(|| format!("writing {}", staged.display()))?;
     let target = resolver_path(domain);
@@ -168,7 +168,7 @@ pub fn remove_resolver(domain: &str) -> Result<Outcome> {
 
 fn require_macos() -> Result<()> {
     if !cfg!(target_os = "macos") {
-        bail!("maestro's name resolution is only supported on macOS");
+        bail!("stagehand's name resolution is only supported on macOS");
     }
     Ok(())
 }
@@ -228,7 +228,7 @@ mod tests {
     #[test]
     fn the_domain_comes_from_config() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let store = Store::open(&dir.path().join("maestro.db"))?;
+        let store = Store::open(&dir.path().join("stagehand.db"))?;
         assert_eq!(domain(&store)?, "ltv.internal");
         store.config_set("dns.domain", "dev.test")?;
         assert_eq!(domain(&store)?, "dev.test");

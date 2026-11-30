@@ -6,17 +6,17 @@ use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
-use maestro::daemon::Started;
-use maestro::deployment::DeploymentUpdate;
-use maestro::loopback::{self, Outcome};
-use maestro::service::{self, ServiceUpdate};
-use maestro::{Saved, Store, config, dns, proxy};
+use stagehand::daemon::Started;
+use stagehand::deployment::DeploymentUpdate;
+use stagehand::loopback::{self, Outcome};
+use stagehand::service::{self, ServiceUpdate};
+use stagehand::{Saved, Store, config, dns, proxy};
 
 #[derive(Parser)]
 #[command(version, about)]
 pub struct Cli {
-    /// Path to the SQLite database file [default: ~/.maestro/maestro.db]
-    #[arg(long, env = "MAESTRO_DB", global = true)]
+    /// Path to the SQLite database file [default: ~/.stagehand/stagehand.db]
+    #[arg(long, env = "STAGEHAND_DB", global = true)]
     pub db: Option<PathBuf>,
 
     #[command(subcommand)]
@@ -27,8 +27,8 @@ pub struct Cli {
 pub enum Command {
     /// Open the interactive terminal UI
     Tui,
-    /// Assign maestro's loopback addresses (127.42.0.1-10) to lo0 and point
-    /// the service domain at maestro's name server. macOS only; asks for
+    /// Assign stagehand's loopback addresses (127.42.0.1-10) to lo0 and point
+    /// the service domain at stagehand's name server. macOS only; asks for
     /// your password, and the addresses have to be set up again after a
     /// reboot
     Setup {
@@ -41,7 +41,7 @@ pub enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
-    /// Manage the services maestro runs
+    /// Manage the services stagehand runs
     Service {
         #[command(subcommand)]
         command: ServiceCommand,
@@ -145,7 +145,7 @@ pub enum ConfigCommand {
     Delete { name: String },
 }
 
-/// `domain` is the service domain to point at maestro's name server.
+/// `domain` is the service domain to point at stagehand's name server.
 pub fn setup(domain: &str, remove: bool) -> Result<()> {
     let (results, changed, unchanged) = if remove {
         (loopback::teardown()?, "removed", "not assigned")
@@ -228,12 +228,12 @@ pub fn proxy(store: &Store, command: ProxyCommand) -> Result<()> {
     Ok(())
 }
 
-/// Say so when macOS isn't yet resolving `domain` through maestro.
+/// Say so when macOS isn't yet resolving `domain` through stagehand.
 fn resolver_hint(domain: &str) {
     if !dns::resolver_ready(domain) {
         println!(
             "resolver\t{} is not installed, so names under {domain} won't resolve: \
-             run `maestro setup`",
+             run `stagehand setup`",
             dns::resolver_path(domain).display()
         );
     }

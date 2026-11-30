@@ -4,8 +4,6 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use maestro::service::{self, Service, ServiceUpdate};
-use maestro::{Saved, Store};
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent},
@@ -13,6 +11,8 @@ use ratatui::{
     text::Line,
     widgets::{Block, List, ListItem, ListState, Paragraph},
 };
+use stagehand::service::{self, Service, ServiceUpdate};
+use stagehand::{Saved, Store};
 
 use super::{Action, draw_footer, edit_buffer, field_line, keep_selection_valid, selected_style};
 
@@ -226,7 +226,7 @@ impl ServicesScreen {
         let list = List::new(items)
             .block(
                 Block::bordered()
-                    .title(" maestro services ")
+                    .title(" stagehand services ")
                     .title_bottom(" a add · e edit · d delete · esc back "),
             )
             .highlight_style(selected_style());

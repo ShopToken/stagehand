@@ -4,7 +4,7 @@
 //!
 //! There is always a deployment called [`DEFAULT_NAME`] on [`DEFAULT_IP`]
 //! (localhost). It is created by a migration, can't be deleted, and can't
-//! move to another address. Unlike the others it needs no `maestro setup`,
+//! move to another address. Unlike the others it needs no `stagehand setup`,
 //! because 127.0.0.1 always exists.
 
 use std::collections::BTreeMap;
@@ -29,7 +29,7 @@ pub const DEFAULT_NAME: &str = "default";
 pub const DEFAULT_IP: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
 /// Environment variable that carries a deployment's address to every command
-/// maestro runs for it, so service commands can bind to it without naming it.
+/// stagehand runs for it, so service commands can bind to it without naming it.
 pub const IP_ENV: &str = "BASE_SERVICE_IP";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,7 +202,7 @@ impl Store {
             (Some(ip), _) => {
                 if !pool.contains(&ip) {
                     bail!(
-                        "{ip} is not one of maestro's addresses ({} to {})",
+                        "{ip} is not one of stagehand's addresses ({} to {})",
                         pool[0],
                         pool[pool.len() - 1]
                     );
@@ -217,7 +217,7 @@ impl Store {
                 .iter()
                 .copied()
                 .find(|ip| others.iter().all(|deployment| deployment.ip != *ip))
-                .context("every maestro address is in use; delete a deployment to free one")?,
+                .context("every stagehand address is in use; delete a deployment to free one")?,
         };
 
         let mut branches = Vec::new();
@@ -302,7 +302,7 @@ mod tests {
         /// A store with two services, `api` and `web`.
         fn new() -> Result<Self> {
             let dir = tempfile::tempdir()?;
-            let store = Store::open(&dir.path().join("maestro.db"))?;
+            let store = Store::open(&dir.path().join("stagehand.db"))?;
             let fx = Self { dir, store };
             fx.service("api")?;
             fx.service("web")?;
@@ -410,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn addresses_are_unique_and_from_maestros_block() -> Result<()> {
+    fn addresses_are_unique_and_from_stagehands_block() -> Result<()> {
         let fx = Fixture::new()?;
         fx.create("one")?;
         let with_ip = |name: &str, ip| {

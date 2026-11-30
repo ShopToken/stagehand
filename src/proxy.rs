@@ -9,7 +9,7 @@
 //! The default port is not 80 because macOS only lets root bind a port
 //! below 1024 on a specific address.
 //!
-//! maestro generates the nginx config from the database and reloads a
+//! stagehand generates the nginx config from the database and reloads a
 //! running nginx whenever that config changes (see [`sync`]).
 
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -95,7 +95,7 @@ pub fn routes(store: &Store) -> Result<Vec<Route>> {
 /// to nginx's prefix, the proxy's state directory.
 fn render(port: u16, routes: &[Route]) -> String {
     let mut conf = String::from(
-        "# Written by maestro; changes are overwritten.
+        "# Written by stagehand; changes are overwritten.
 pid nginx.pid;
 error_log error.log info;
 
@@ -140,7 +140,7 @@ http {
     server {{
         listen {LISTEN}:{port} default_server;
         default_type text/plain;
-        return 404 \"maestro: no service is published as $host\\n\";
+        return 404 \"stagehand: no service is published as $host\\n\";
     }}
 "
     ));
@@ -170,7 +170,7 @@ fn daemon(store: &Store) -> Daemon {
     }
 }
 
-/// The arguments that point nginx at maestro's config and state directory,
+/// The arguments that point nginx at stagehand's config and state directory,
 /// followed by `extra`.
 fn nginx_args(daemon: &Daemon, extra: &[&str]) -> Result<Vec<String>> {
     // nginx wants its prefix to end in a slash.
@@ -245,7 +245,7 @@ mod tests {
     use crate::service::ServiceUpdate;
 
     fn store_with_services(dir: &tempfile::TempDir) -> Result<Store> {
-        let store = Store::open(&dir.path().join("maestro.db"))?;
+        let store = Store::open(&dir.path().join("stagehand.db"))?;
         for (name, publish_port) in [("bar", Some(7070)), ("api", Some(3100)), ("worker", None)] {
             let repo = dir.path().join(name);
             std::fs::create_dir_all(repo.join(".git"))?;

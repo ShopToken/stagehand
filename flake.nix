@@ -1,5 +1,5 @@
 {
-  description = "maestro - run sets of local services side by side, behind a reverse proxy";
+  description = "stagehand - run sets of local services side by side, behind a reverse proxy";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -16,8 +16,8 @@
 
       cargoToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
 
-      # Programs maestro runs: nginx is its reverse proxy, dnsmasq its name
-      # server. The package puts them on maestro's PATH.
+      # Programs stagehand runs: nginx is its reverse proxy, dnsmasq its name
+      # server. The package puts them on stagehand's PATH.
       runtimeDeps = pkgs: [
         pkgs.nginx
         pkgs.dnsmasq
@@ -25,7 +25,7 @@
     in
     {
       packages = forAllSystems (pkgs: rec {
-        maestro = pkgs.rustPlatform.buildRustPackage {
+        stagehand = pkgs.rustPlatform.buildRustPackage {
           pname = cargoToml.package.name;
           version = cargoToml.package.version;
           src = pkgs.lib.cleanSource ./.;
@@ -39,13 +39,13 @@
           buildInputs = [ pkgs.sqlite ];
 
           postInstall = ''
-            wrapProgram $out/bin/maestro \
+            wrapProgram $out/bin/stagehand \
               --prefix PATH : ${pkgs.lib.makeBinPath (runtimeDeps pkgs)}
           '';
 
-          meta.mainProgram = "maestro";
+          meta.mainProgram = "stagehand";
         };
-        default = maestro;
+        default = stagehand;
       });
 
       devShells = forAllSystems (pkgs: {

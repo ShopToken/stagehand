@@ -1,4 +1,4 @@
-//! Background processes maestro starts and stops (nginx, dnsmasq). Each one
+//! Background processes stagehand starts and stops (nginx, dnsmasq). Each one
 //! keeps its config, pid file and logs in its own directory next to the
 //! database.
 
@@ -70,8 +70,8 @@ impl Daemon {
         let output = Command::new(program).args(args).output().map_err(|err| {
             if err.kind() == ErrorKind::NotFound {
                 anyhow::anyhow!(
-                    "`{program}` was not found on PATH; the maestro Nix package provides it, \
-                     as does `nix develop` in the maestro repository"
+                    "`{program}` was not found on PATH; the stagehand Nix package provides it, \
+                     as does `nix develop` in the stagehand repository"
                 )
             } else {
                 anyhow::Error::new(err).context(format!("running {program}"))

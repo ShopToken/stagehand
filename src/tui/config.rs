@@ -1,8 +1,6 @@
 //! Config screen: view, add, edit and delete configuration values.
 
 use anyhow::Result;
-use maestro::Store;
-use maestro::config::{self, ConfigEntry};
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent},
@@ -11,6 +9,8 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, List, ListItem, ListState},
 };
+use stagehand::Store;
+use stagehand::config::{self, ConfigEntry};
 
 use super::{Action, draw_footer, edit_buffer, keep_selection_valid, selected_style};
 
@@ -164,7 +164,7 @@ impl ConfigScreen {
         let list = List::new(items)
             .block(
                 Block::bordered()
-                    .title(" maestro config ")
+                    .title(" stagehand config ")
                     .title_bottom(" ↑/↓ move · a add · e edit · d delete · esc back "),
             )
             .highlight_style(selected_style());

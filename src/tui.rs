@@ -8,7 +8,6 @@ mod services;
 use std::time::Duration;
 
 use anyhow::Result;
-use maestro::{Store, proxy};
 use ratatui::{
     DefaultTerminal, Frame,
     crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
@@ -17,6 +16,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, List, ListItem, ListState, Paragraph},
 };
+use stagehand::{Store, proxy};
 
 /// How often to re-read state, so changes made by the CLI show up.
 const REFRESH: Duration = Duration::from_secs(1);
@@ -165,7 +165,7 @@ impl<'a> App<'a> {
         let list = List::new(items)
             .block(
                 Block::bordered()
-                    .title(" maestro ")
+                    .title(" stagehand ")
                     .title_bottom(" ↑/↓ move · enter open · q quit "),
             )
             .highlight_style(selected_style());

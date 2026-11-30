@@ -1,4 +1,4 @@
-//! maestro's loopback addresses: `127.42.0.1` to `127.42.0.10`, assigned to
+//! stagehand's loopback addresses: `127.42.0.1` to `127.42.0.10`, assigned to
 //! `lo0` as aliases. macOS only.
 //!
 //! Each address hosts one set of services on fixed ports, so several sets can
@@ -11,11 +11,11 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-/// Base of maestro's loopback block. The reserved addresses count up from
+/// Base of stagehand's loopback block. The reserved addresses count up from
 /// the one after this. Also the default for the `ip.start` config value.
 pub const START: Ipv4Addr = Ipv4Addr::new(127, 42, 0, 0);
 
-/// How many addresses maestro reserves.
+/// How many addresses stagehand reserves.
 pub const ADDRESS_COUNT: u8 = 10;
 
 const INTERFACE: &str = "lo0";
@@ -31,7 +31,7 @@ pub enum Outcome {
     Unchanged,
 }
 
-/// The addresses maestro reserves, in order: `127.42.0.1` to `127.42.0.10`.
+/// The addresses stagehand reserves, in order: `127.42.0.1` to `127.42.0.10`.
 pub fn addresses() -> Vec<Ipv4Addr> {
     (1..=ADDRESS_COUNT)
         .map(|n| Ipv4Addr::from(u32::from(START) + u32::from(n)))
@@ -54,18 +54,18 @@ pub fn assigned() -> Result<Vec<Ipv4Addr>> {
     Ok(parse_ifconfig(&String::from_utf8_lossy(&output.stdout)))
 }
 
-/// Assign every maestro address that is missing from `lo0`. Needs root: when
+/// Assign every stagehand address that is missing from `lo0`. Needs root: when
 /// not already running as root, sudo asks for a password.
 pub fn setup() -> Result<Vec<(Ipv4Addr, Outcome)>> {
     apply("alias", |present| !present)
 }
 
-/// Remove every maestro address from `lo0`. Needs root, as [`setup`] does.
+/// Remove every stagehand address from `lo0`. Needs root, as [`setup`] does.
 pub fn teardown() -> Result<Vec<(Ipv4Addr, Outcome)>> {
     apply("-alias", |present| present)
 }
 
-/// Run `ifconfig lo0 <action> <addr>` for each maestro address where
+/// Run `ifconfig lo0 <action> <addr>` for each stagehand address where
 /// `needs_change(currently_assigned)` says so.
 fn apply(action: &str, needs_change: fn(bool) -> bool) -> Result<Vec<(Ipv4Addr, Outcome)>> {
     let current = assigned()?;
@@ -84,7 +84,7 @@ fn apply(action: &str, needs_change: fn(bool) -> bool) -> Result<Vec<(Ipv4Addr, 
 
 fn require_macos() -> Result<()> {
     if !cfg!(target_os = "macos") {
-        bail!("maestro's loopback addresses are only supported on macOS");
+        bail!("stagehand's loopback addresses are only supported on macOS");
     }
     Ok(())
 }
@@ -94,7 +94,7 @@ fn ifconfig_args(addr: Ipv4Addr, action: &str) -> Vec<String> {
 }
 
 /// Run `ifconfig` as root via sudo, with the terminal attached so sudo can
-/// ask for a password. Under `sudo maestro ...` this runs without a prompt.
+/// ask for a password. Under `sudo stagehand ...` this runs without a prompt.
 fn run_privileged(args: &[String]) -> Result<()> {
     let status = Command::new(SUDO)
         .arg(IFCONFIG)
