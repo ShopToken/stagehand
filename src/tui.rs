@@ -1,25 +1,27 @@
-//! Terminal UI shell: the event loop, and the home menu that opens the
-//! deployments (`d`), services (`s`) and config (`c`) screens.
+//! Terminal UI shell: the event loop, the deployments screen it opens on,
+//! and the settings screen (`x`) with the services and config panes.
 
 mod config;
 mod deployments;
 mod services;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use ratatui::{
     DefaultTerminal, Frame,
     crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
-    layout::Rect,
-    style::{Modifier, Style},
+    layout::{Constraint, Layout, Rect},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, List, ListItem, ListState, Paragraph},
+    widgets::{Block, ListState, Paragraph},
 };
 use stagehand::{Store, proxy};
 
 /// How often to re-read state, so changes made by the CLI show up.
 const REFRESH: Duration = Duration::from_secs(1);
+/// How often to redraw while something is animated.
+const TICK: Duration = Duration::from_millis(100);
 
 pub fn run(store: &Store) -> Result<()> {
     let mut terminal = ratatui::init();
@@ -30,13 +32,26 @@ pub fn run(store: &Store) -> Result<()> {
 
 fn event_loop(terminal: &mut DefaultTerminal, store: &Store) -> Result<()> {
     let mut app = App::new(store);
+    // When state was last re-read; `None` to do it before the next draw.
+    let mut refreshed: Option<Instant> = None;
     loop {
-        app.refresh()?;
+        // A finished background command changed things too.
+        let stale = refreshed.is_none_or(|at| at.elapsed() >= REFRESH);
+        if app.deployments.poll_jobs() || stale {
+            app.refresh()?;
+            refreshed = Some(Instant::now());
+        }
         terminal.draw(|frame| app.draw(frame))?;
 
-        if !event::poll(REFRESH)? {
+        let wait = if app.deployments.working() {
+            TICK
+        } else {
+            REFRESH
+        };
+        if !event::poll(wait)? {
             continue;
         }
+        refreshed = None;
         let Event::Key(key) = event::read()? else {
             continue;
         };
@@ -56,27 +71,32 @@ fn event_loop(terminal: &mut DefaultTerminal, store: &Store) -> Result<()> {
     }
 }
 
-/// What a sub-screen wants the app to do after it handled a key.
+/// What a screen wants the app to do after it handled a key.
 enum Action {
     Stay,
-    /// Return to the home screen.
+    /// Return to the deployments screen.
     Back,
+    /// Open the settings screen.
+    Settings,
+    Quit,
 }
 
 enum Screen {
-    Home,
-    Config,
     Deployments,
-    Services,
+    Settings,
 }
 
-/// The home menu: label, shortcut key, and what it opens.
-const MENU: [(&str, char); 3] = [("Deployments", 'd'), ("Services", 's'), ("Config", 'c')];
+/// The pane of the settings screen that has the keyboard.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Services,
+    Config,
+}
 
 struct App<'a> {
     store: &'a Store,
     screen: Screen,
-    menu_state: ListState,
+    pane: Pane,
     config: config::ConfigScreen,
     deployments: deployments::DeploymentsScreen,
     services: services::ServicesScreen,
@@ -86,8 +106,8 @@ impl<'a> App<'a> {
     fn new(store: &'a Store) -> Self {
         Self {
             store,
-            screen: Screen::Home,
-            menu_state: ListState::default().with_selected(Some(0)),
+            screen: Screen::Deployments,
+            pane: Pane::Services,
             config: config::ConfigScreen::default(),
             deployments: deployments::DeploymentsScreen::default(),
             services: services::ServicesScreen::default(),
@@ -104,77 +124,73 @@ impl<'a> App<'a> {
     /// Returns true when the app should quit.
     fn handle_key(&mut self, key: KeyEvent) -> bool {
         let action = match self.screen {
-            Screen::Home => {
-                match key.code {
-                    KeyCode::Char('q') | KeyCode::Esc => return true,
-                    KeyCode::Down | KeyCode::Char('j') => self.menu_state.select_next(),
-                    KeyCode::Up | KeyCode::Char('k') => self.menu_state.select_previous(),
-                    KeyCode::Enter => {
-                        let selected = self.menu_state.selected().and_then(|i| MENU.get(i));
-                        if let Some((_, shortcut)) = selected {
-                            self.open(*shortcut);
-                        }
-                    }
-                    KeyCode::Char(shortcut) => self.open(shortcut),
-                    _ => {}
-                }
-                Action::Stay
-            }
-            Screen::Config => self.config.handle_key(self.store, key),
             Screen::Deployments => self.deployments.handle_key(self.store, key),
-            Screen::Services => self.services.handle_key(self.store, key),
+            Screen::Settings => self.handle_settings_key(key),
         };
-        if let Action::Back = action {
-            self.screen = Screen::Home;
+        match action {
+            Action::Stay => {}
+            Action::Back => self.screen = Screen::Deployments,
+            Action::Settings => {
+                self.config.open();
+                self.services.open();
+                self.pane = Pane::Services;
+                self.screen = Screen::Settings;
+            }
+            Action::Quit => return true,
         }
         false
     }
 
-    /// Open the screen with this menu shortcut, if there is one.
-    fn open(&mut self, shortcut: char) {
-        match shortcut {
-            'd' => {
-                self.deployments.open();
-                self.screen = Screen::Deployments;
-            }
-            's' => {
-                self.services.open();
-                self.screen = Screen::Services;
-            }
-            'c' => {
-                self.config.open();
-                self.screen = Screen::Config;
-            }
-            _ => {}
+    /// Tab moves between the panes, unless the focused one is in the middle
+    /// of an edit (where tab moves between fields); other keys go to it.
+    fn handle_settings_key(&mut self, key: KeyEvent) -> Action {
+        let browsing = match self.pane {
+            Pane::Services => self.services.browsing(),
+            Pane::Config => self.config.browsing(),
+        };
+        if browsing && matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+            self.pane = match self.pane {
+                Pane::Services => Pane::Config,
+                Pane::Config => Pane::Services,
+            };
+            return Action::Stay;
+        }
+        match self.pane {
+            Pane::Services => self.services.handle_key(self.store, key),
+            Pane::Config => self.config.handle_key(self.store, key),
         }
     }
 
     fn draw(&mut self, frame: &mut Frame) {
         match self.screen {
-            Screen::Home => self.draw_home(frame),
-            Screen::Config => self.config.draw(frame),
             Screen::Deployments => self.deployments.draw(frame),
-            Screen::Services => self.services.draw(frame),
+            Screen::Settings => {
+                let [services_area, config_area] =
+                    Layout::vertical([Constraint::Percentage(60), Constraint::Percentage(40)])
+                        .areas(frame.area());
+                let pane = self.pane;
+                self.services
+                    .draw(frame, services_area, pane == Pane::Services);
+                self.config.draw(frame, config_area, pane == Pane::Config);
+            }
         }
-    }
-
-    fn draw_home(&mut self, frame: &mut Frame) {
-        let items = MENU
-            .iter()
-            .map(|(label, shortcut)| ListItem::new(format!("{shortcut}  {label}")));
-        let list = List::new(items)
-            .block(
-                Block::bordered()
-                    .title(" stagehand ")
-                    .title_bottom(" ↑/↓ move · enter open · q quit "),
-            )
-            .highlight_style(selected_style());
-        frame.render_stateful_widget(list, frame.area(), &mut self.menu_state);
     }
 }
 
+/// The bordered block around a settings pane's list. The focused pane has
+/// its title highlighted.
+fn pane_block(title: &str, focused: bool) -> Block<'static> {
+    let title = Span::raw(format!(" {title} "));
+    if focused {
+        Block::bordered().title(title.style(selected_style()))
+    } else {
+        Block::bordered().title(title)
+    }
+}
+
+/// The selected row of a list or table: blue on white.
 fn selected_style() -> Style {
-    Style::new().add_modifier(Modifier::REVERSED)
+    Style::new().fg(Color::Blue).bg(Color::White)
 }
 
 fn keep_selection_valid(state: &mut ListState, len: usize) {
@@ -199,13 +215,14 @@ fn edit_buffer(buffer: &mut String, code: KeyCode) {
 
 /// The bordered one-line box at the bottom of a screen. It is a status line,
 /// or with `typing` an input line with the cursor at the end of `text`.
-fn draw_footer(frame: &mut Frame, area: Rect, title: &str, text: &str, typing: bool) {
+/// `keys` are listed along its bottom edge.
+fn draw_footer(frame: &mut Frame, area: Rect, title: &str, text: &str, typing: bool, keys: &str) {
     if typing {
         let width = Line::from(text).width() as u16;
         frame.set_cursor_position((area.x + 1 + width, area.y + 1));
     }
     frame.render_widget(
-        Paragraph::new(text).block(Block::bordered().title(title)),
+        Paragraph::new(text).block(Block::bordered().title(title).title_bottom(keys)),
         area,
     );
 }

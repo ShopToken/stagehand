@@ -4,15 +4,15 @@ use anyhow::Result;
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent},
-    layout::{Constraint, Layout},
+    layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, List, ListItem, ListState},
+    widgets::{List, ListItem, ListState},
 };
 use stagehand::Store;
 use stagehand::config::{self, ConfigEntry};
 
-use super::{Action, draw_footer, edit_buffer, keep_selection_valid, selected_style};
+use super::{Action, draw_footer, edit_buffer, keep_selection_valid, pane_block, selected_style};
 
 /// What the screen is currently doing.
 #[derive(Default)]
@@ -47,6 +47,11 @@ impl ConfigScreen {
         self.entries = store.config_list()?;
         keep_selection_valid(&mut self.state, self.entries.len());
         Ok(())
+    }
+
+    /// Whether the pane is idle, rather than in the middle of an edit.
+    pub(super) fn browsing(&self) -> bool {
+        matches!(self.mode, Mode::Browse)
     }
 
     pub(super) fn handle_key(&mut self, store: &Store, key: KeyEvent) -> Action {
@@ -147,9 +152,10 @@ impl ConfigScreen {
         });
     }
 
-    pub(super) fn draw(&mut self, frame: &mut Frame) {
+    /// Draw the pane in `area`. Only the focused pane shows its keys.
+    pub(super) fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
         let [list_area, footer_area] =
-            Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).areas(frame.area());
+            Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).areas(area);
 
         let items = self.entries.iter().map(|entry| {
             let mut spans = vec![Span::raw(format!("{} = {}", entry.name, entry.value))];
@@ -162,11 +168,7 @@ impl ConfigScreen {
             ListItem::new(Line::from(spans))
         });
         let list = List::new(items)
-            .block(
-                Block::bordered()
-                    .title(" stagehand config ")
-                    .title_bottom(" ↑/↓ move · a add · e edit · d delete · esc back "),
-            )
+            .block(pane_block("config", focused))
             .highlight_style(selected_style());
         frame.render_stateful_widget(list, list_area, &mut self.state);
 
@@ -196,6 +198,11 @@ impl ConfigScreen {
                 false,
             ),
         };
-        draw_footer(frame, footer_area, &title, &text, typing);
+        let keys = if focused && self.browsing() {
+            " a add · e edit · d delete · tab services · esc back "
+        } else {
+            ""
+        };
+        draw_footer(frame, footer_area, &title, &text, typing, keys);
     }
 }

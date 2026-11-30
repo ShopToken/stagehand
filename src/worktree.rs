@@ -69,6 +69,20 @@ pub fn find(repo: &Path, branch: &str) -> Result<Option<PathBuf>> {
         .map(|(path, _)| path))
 }
 
+/// The local branches of `repo`, most recently committed to first.
+pub fn branches(repo: &Path) -> Result<Vec<String>> {
+    let listing = git(
+        repo,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:short)",
+            "refs/heads",
+        ],
+    )?;
+    Ok(listing.lines().map(str::to_string).collect())
+}
+
 /// Where a checkout came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
@@ -153,6 +167,15 @@ mod tests {
             store,
             service,
         })
+    }
+
+    #[test]
+    fn lists_local_branches() -> Result<()> {
+        let fx = fixture()?;
+        let mut branches = branches(&fx.service.repo)?;
+        branches.sort();
+        assert_eq!(branches, ["feature/x", "main"]);
+        Ok(())
     }
 
     #[test]

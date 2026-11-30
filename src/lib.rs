@@ -132,6 +132,8 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Handle to stagehand's state database.
 pub struct Store {
     conn: Connection,
+    /// The database file.
+    path: PathBuf,
     /// The directory the database is in.
     dir: PathBuf,
 }
@@ -163,7 +165,16 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", "ON")?;
 
         migrate(&mut conn).with_context(|| format!("migrating database {}", path.display()))?;
-        Ok(Self { conn, dir })
+        Ok(Self {
+            conn,
+            path: path.to_path_buf(),
+            dir,
+        })
+    }
+
+    /// The database file this store was opened on.
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     /// The directory the database is in, where stagehand keeps the rest of its

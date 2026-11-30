@@ -14,7 +14,9 @@ use ratatui::{
 use stagehand::service::{self, Service, ServiceUpdate};
 use stagehand::{Saved, Store};
 
-use super::{Action, draw_footer, edit_buffer, field_line, keep_selection_valid, selected_style};
+use super::{
+    Action, draw_footer, edit_buffer, field_line, keep_selection_valid, pane_block, selected_style,
+};
 
 /// The editable fields, in display order.
 const FIELDS: [&str; 6] = [
@@ -123,6 +125,11 @@ impl ServicesScreen {
             .and_then(|index| self.services.get(index))
     }
 
+    /// Whether the pane is idle, rather than in the middle of an edit.
+    pub(super) fn browsing(&self) -> bool {
+        matches!(self.mode, Mode::Browse)
+    }
+
     pub(super) fn handle_key(&mut self, store: &Store, key: KeyEvent) -> Action {
         match std::mem::take(&mut self.mode) {
             Mode::Browse => return self.handle_browse_key(key),
@@ -212,9 +219,10 @@ impl ServicesScreen {
         Action::Stay
     }
 
-    pub(super) fn draw(&mut self, frame: &mut Frame) {
+    /// Draw the pane in `area`. Only the focused pane shows its keys.
+    pub(super) fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
         let [main_area, footer_area] =
-            Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).areas(frame.area());
+            Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).areas(area);
         let [list_area, detail_area] =
             Layout::horizontal([Constraint::Percentage(30), Constraint::Percentage(70)])
                 .areas(main_area);
@@ -224,11 +232,7 @@ impl ServicesScreen {
             .iter()
             .map(|service| ListItem::new(service.name.as_str()));
         let list = List::new(items)
-            .block(
-                Block::bordered()
-                    .title(" stagehand services ")
-                    .title_bottom(" a add · e edit · d delete · esc back "),
-            )
+            .block(pane_block("services", focused))
             .highlight_style(selected_style());
         frame.render_stateful_widget(list, list_area, &mut self.state);
 
@@ -264,7 +268,12 @@ impl ServicesScreen {
                 false,
             ),
         };
-        draw_footer(frame, footer_area, &title, &text, typing);
+        let keys = if focused && self.browsing() {
+            " a add · e edit · d delete · tab config · esc back "
+        } else {
+            ""
+        };
+        draw_footer(frame, footer_area, &title, &text, typing, keys);
     }
 }
 
