@@ -308,8 +308,19 @@ pub fn service(store: &Store, command: ServiceCommand) -> Result<()> {
             }
         }
         ServiceCommand::List => {
+            // The same fields, in the same order, as `get`.
+            let optional = |value: Option<String>| value.unwrap_or_else(|| "-".to_string());
             for service in store.service_list()? {
-                println!("{}\t{}", service.name, service.repo.display());
+                println!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    service.name,
+                    service.repo.display(),
+                    optional(service.deps_start),
+                    service.start,
+                    optional(service.stop),
+                    optional(service.deps_stop),
+                    optional(service.publish_port.map(|port| port.to_string())),
+                );
             }
         }
         ServiceCommand::Delete { name } => {
