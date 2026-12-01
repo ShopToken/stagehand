@@ -13,6 +13,7 @@
 //! the new branch's checkout when the deployment's branch for it changes.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs::File;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -63,13 +64,91 @@ pub fn log_path(store: &Store, deployment: &str, service: &str) -> PathBuf {
     state_file(store, deployment, service, "log")
 }
 
-/// `command` set up to run for `deployment` in `checkout`.
+/// Variables a service's commands get from stagehand's own environment: the
+/// ones that describe the user's session or how to reach nix and the
+/// network, not any one repository.
+const PASSED_ENV: &[&str] = &[
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TERM",
+    "COLORTERM",
+    "TMPDIR",
+    "TZ",
+    "LANG",
+    "SSH_AUTH_SOCK",
+    "NIX_PATH",
+    "NIX_PROFILES",
+    "NIX_SSL_CERT_FILE",
+    "NIX_REMOTE",
+    "NIX_CONFIG",
+    "NIX_USER_CONF_FILES",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+];
+/// As [`PASSED_ENV`], for whole families of variables.
+const PASSED_ENV_PREFIXES: &[&str] = &["LC_", "XDG_"];
+
+const PATH_ENV: &str = "PATH";
+/// Where the programs of a nix development shell live. `nix` itself is
+/// found through a profile, outside the store.
+const NIX_STORE: &str = "/nix/store";
+
+/// The part of `vars`, stagehand's own environment, that a service's
+/// commands are given.
+///
+/// Stagehand is often started inside one repository's development shell
+/// (direnv or `nix develop`), whose variables mean something else to
+/// another repository: a `PGPORT` passed along points a service at the
+/// wrong database. So only the variables that aren't about a repository get
+/// through, and `PATH` loses the entries a development shell added. Each
+/// service sets up the rest itself.
+fn service_env(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
+    vars.into_iter()
+        .filter_map(|(name, value)| {
+            let known = name.to_str()?;
+            if known == PATH_ENV {
+                let kept: Vec<PathBuf> = std::env::split_paths(&value)
+                    .filter(|dir| !dir.starts_with(NIX_STORE))
+                    .collect();
+                // Where every program comes from the store, as in a nix
+                // build, there is nothing else to run commands with.
+                if kept.is_empty() {
+                    return Some((name, value));
+                }
+                // Joining only fails for an entry with a `:` in it, which
+                // splitting can't produce.
+                let value = std::env::join_paths(kept).unwrap_or(value);
+                return Some((name, value));
+            }
+            let passed = PASSED_ENV.contains(&known)
+                || PASSED_ENV_PREFIXES
+                    .iter()
+                    .any(|prefix| known.starts_with(prefix));
+            passed.then_some((name, value))
+        })
+        .collect()
+}
+
+/// `command` set up to run for `deployment` in `checkout`, with the
+/// environment [`service_env`] allows and the deployment's own variables.
 fn shell(command: &str, deployment: &Deployment, checkout: &Path) -> Command {
     let mut shell = Command::new(SHELL);
     shell
         .arg("-c")
         .arg(command)
         .current_dir(checkout)
+        .env_clear()
+        .envs(service_env(std::env::vars_os()))
         .env(IP_ENV, deployment.ip.to_string())
         .env(NAME_ENV, &deployment.name);
     shell
@@ -380,6 +459,73 @@ mod tests {
     use super::*;
     use crate::deployment::DEFAULT_NAME;
     use crate::service::ServiceUpdate;
+
+    fn passed(vars: &[(&str, &str)]) -> BTreeMap<String, String> {
+        service_env(
+            vars.iter()
+                .map(|(name, value)| (OsString::from(name), OsString::from(value))),
+        )
+        .into_iter()
+        .map(|(name, value)| {
+            (
+                name.into_string().expect("was a str"),
+                value.into_string().expect("was a str"),
+            )
+        })
+        .collect()
+    }
+
+    #[test]
+    fn a_service_isnt_given_another_repositorys_variables() {
+        let env = passed(&[
+            ("HOME", "/Users/me"),
+            ("LC_ALL", "en_US.UTF-8"),
+            ("NIX_SSL_CERT_FILE", "/etc/ssl/cert.pem"),
+            ("PGPORT", "5434"),
+            ("DIRENV_DIR", "-/Users/me/dev/other"),
+            ("DIRENV_DIFF", "abc"),
+            ("NIX_CFLAGS_COMPILE", "-isystem /nix/store/abc/include"),
+            ("DATABASE_URL", "postgres://localhost:5434/other"),
+        ]);
+        let names: Vec<&str> = env.keys().map(String::as_str).collect();
+        assert_eq!(names, ["HOME", "LC_ALL", "NIX_SSL_CERT_FILE"]);
+        assert_eq!(env["HOME"], "/Users/me");
+    }
+
+    #[test]
+    fn a_services_path_has_no_development_shell_programs() {
+        let env = passed(&[(
+            "PATH",
+            "/nix/store/abc-postgresql-16/bin:/Users/me/.nix-profile/bin:\
+             /nix/var/nix/profiles/default/bin:/nix/store/def-svc/bin:/usr/bin:/bin",
+        )]);
+        assert_eq!(
+            env["PATH"],
+            "/Users/me/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/usr/bin:/bin"
+        );
+    }
+
+    #[test]
+    fn a_path_of_only_store_programs_is_kept() {
+        let path = "/nix/store/abc-coreutils/bin:/nix/store/def-git/bin";
+        assert_eq!(passed(&[("PATH", path)])["PATH"], path);
+    }
+
+    #[test]
+    fn commands_run_without_stagehands_other_variables() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let output = shell("env", &fixture.deployment, fixture.dir.path()).output()?;
+        let output = String::from_utf8(output.stdout)?;
+        let names: Vec<&str> = output
+            .lines()
+            .filter_map(|line| line.split_once('=').map(|(name, _)| name))
+            .collect();
+        assert!(names.contains(&IP_ENV) && names.contains(&NAME_ENV));
+        // Cargo sets these for the tests; a service must not see them.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        assert!(!names.iter().any(|name| name.starts_with("CARGO")));
+        Ok(())
+    }
 
     struct Fixture {
         dir: tempfile::TempDir,

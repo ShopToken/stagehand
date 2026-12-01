@@ -10,6 +10,8 @@ stagehand differentiates between a dependency command and a service command. Dep
 
 In order to configure a service, it should make sure to both bind its runtime to the env variable BASE_SERVICE_IP and look for other associated services with BASE_SERVICE_IP. This will require that each service on your system binds to a different port. To differentiate between deployments you can use the environment variable `DEPLOYMENT_NAME` as a prefix/suffix for things like database names.
 
+A service's commands don't run with the environment stagehand was started in. They get `BASE_SERVICE_IP`, `DEPLOYMENT_NAME`, and the variables that describe your session (`HOME`, `USER`, `TERM`, locale, `SSH_AUTH_SOCK`, nix and proxy settings), with a `PATH` that leaves out `/nix/store` entries. Anything else, such as a `PGPORT` from the direnv or `nix develop` shell stagehand happens to be started in, is dropped, so one repository's settings can't reach another's service. A service has to set up what it needs itself, for example by starting its commands with `nix develop --command`.
+
 ## Deployments
 
 A Deployment represents a group of services, configured to branches, all operating on the same BASE_SERVICE_IP. It allows you to run multiple end to end tests with different configurations of dependent services.
