@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 use crate::daemon::Started;
-use crate::deployment::{DEFAULT_BRANCH, Deployment, DeploymentUpdate, IP_ENV, NAME_ENV};
+use crate::deployment::{DEFAULT_BRANCH, Deployment, DeploymentUpdate, IP_ENV, NAME_ENV, Status};
 use crate::service::Service;
 use crate::{Saved, Store, loopback, worktree};
 
@@ -166,6 +166,46 @@ pub fn running(store: &Store, deployment: &str, service: &str) -> Option<u32> {
     let text = std::fs::read_to_string(state_file(store, deployment, service, "pid")).ok()?;
     let pid: u32 = text.trim().parse().ok()?;
     group_alive(pid).then_some(pid)
+}
+
+/// How a deployment is really doing: whether it was brought up, set against
+/// how many of its services are actually running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Health {
+    /// Up, with every service running.
+    Running,
+    /// Up, but only `running` of its `total` services are running.
+    Degraded { running: usize, total: usize },
+    /// Down, with nothing running.
+    Stopped,
+    /// Down, but `running` of its `total` services are still running.
+    Partial { running: usize, total: usize },
+}
+
+impl std::fmt::Display for Health {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Health::Running => f.write_str("running"),
+            Health::Stopped => f.write_str("stopped"),
+            Health::Degraded { running, total } => write!(f, "degraded {running}/{total}"),
+            Health::Partial { running, total } => write!(f, "partial {running}/{total}"),
+        }
+    }
+}
+
+/// The health of `deployment`, given every service.
+pub fn health(store: &Store, deployment: &Deployment, services: &[Service]) -> Health {
+    let total = services.len();
+    let running = services
+        .iter()
+        .filter(|service| self::running(store, &deployment.name, &service.name).is_some())
+        .count();
+    match deployment.status {
+        Status::Running if running == total => Health::Running,
+        Status::Running => Health::Degraded { running, total },
+        Status::Stopped if running == 0 => Health::Stopped,
+        Status::Stopped => Health::Partial { running, total },
+    }
 }
 
 /// Start `service` for `deployment` in the background, in `checkout`, unless
@@ -416,6 +456,51 @@ mod tests {
             &service.repo,
             Output::Terminal
         )?);
+        Ok(())
+    }
+
+    #[test]
+    fn health_sets_the_recorded_status_against_what_is_running() -> Result<()> {
+        let fx = Fixture::new()?;
+        let update = |start: &str| ServiceUpdate {
+            start: Some(start.into()),
+            ..Default::default()
+        };
+        let api = fx.service("api", update("sleep 30"))?;
+        let web = fx.service("web", update("sleep 30"))?;
+        let services = [api.clone(), web.clone()];
+        let health = |status| -> Result<Health> {
+            fx.store.deployment_set_status(DEFAULT_NAME, status)?;
+            let deployment = fx.store.deployment_get(DEFAULT_NAME)?.expect("built in");
+            Ok(super::health(&fx.store, &deployment, &services))
+        };
+
+        assert_eq!(health(Status::Stopped)?, Health::Stopped);
+        assert_eq!(
+            health(Status::Running)?,
+            Health::Degraded {
+                running: 0,
+                total: 2
+            }
+        );
+
+        start(&fx.store, &fx.deployment, &api, &api.repo)?;
+        let one = Health::Partial {
+            running: 1,
+            total: 2,
+        };
+        assert_eq!(health(Status::Stopped)?, one);
+        assert_eq!(one.to_string(), "partial 1/2");
+        assert_eq!(
+            health(Status::Running)?.to_string(),
+            "degraded 1/2".to_string()
+        );
+
+        start(&fx.store, &fx.deployment, &web, &web.repo)?;
+        assert_eq!(health(Status::Running)?, Health::Running);
+
+        stop(&fx.store, &fx.deployment, &api, &api.repo, Output::Log)?;
+        stop(&fx.store, &fx.deployment, &web, &web.repo, Output::Log)?;
         Ok(())
     }
 

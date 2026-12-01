@@ -74,7 +74,9 @@ pub enum ProxyCommand {
 #[derive(Subcommand)]
 pub enum DeploymentCommand {
     /// Print one deployment's address and status, then each service's
-    /// branch and URL
+    /// branch and URL. The status is `degraded` when the deployment is up
+    /// but some services aren't running, and `partial` when it is down but
+    /// some still are
     Get { name: String },
     /// Create a deployment, or change the given settings of an existing one
     Set {
@@ -90,7 +92,7 @@ pub enum DeploymentCommand {
         #[arg(long, value_name = "SERVICE=BRANCH", value_parser = parse_service_branch)]
         branch: Vec<(String, String)>,
     },
-    /// List every deployment
+    /// List every deployment, with its address and status
     List,
     /// Delete a deployment, freeing its name and address
     Delete { name: String },
@@ -459,12 +461,14 @@ pub fn deployment(store: &Store, command: DeploymentCommand) -> Result<()> {
             };
             println!("name\t{}", deployment.name);
             println!("ip\t{}", deployment.ip);
-            println!("status\t{}", deployment.status);
+            let services = store.service_list()?;
+            let health = runner::health(store, &deployment, &services);
+            println!("status\t{health}");
             // Every service has a branch, recorded or not; only the ones
             // with a publish port have a URL.
             let port = proxy::port(store)?;
             let routes = proxy::routes(store)?;
-            for service in store.service_list()? {
+            for service in services {
                 let branch = deployment.branch(&service.name);
                 let url = routes
                     .iter()
@@ -500,11 +504,10 @@ pub fn deployment(store: &Store, command: DeploymentCommand) -> Result<()> {
             }
         }
         DeploymentCommand::List => {
+            let services = store.service_list()?;
             for deployment in store.deployment_list()? {
-                println!(
-                    "{}\t{}\t{}",
-                    deployment.name, deployment.ip, deployment.status
-                );
+                let health = runner::health(store, &deployment, &services);
+                println!("{}\t{}\t{health}", deployment.name, deployment.ip);
             }
         }
         DeploymentCommand::Delete { name } => {

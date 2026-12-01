@@ -21,6 +21,7 @@ const SELECTED_BACKGROUND: Color = Color::Rgb(0x2f, 0x33, 0x4d);
 const SELECTED_TEXT: Color = Color::Rgb(0x86, 0xe1, 0xfc);
 const RUNNING: Color = Color::Rgb(0xc3, 0xe8, 0x8d);
 const CHANGING: Color = Color::Rgb(0xff, 0xc7, 0x77);
+const WARNING: Color = Color::Rgb(0xff, 0x96, 0x6c);
 const URL: Color = Color::Rgb(0x65, 0xbc, 0xff);
 const ERROR: Color = Color::Rgb(0xff, 0x75, 0x7f);
 
@@ -65,6 +66,11 @@ pub(super) fn running() -> Style {
 /// Something being started, stopped or restarted.
 pub(super) fn changing() -> Style {
     Style::new().fg(CHANGING)
+}
+
+/// Something in a state it shouldn't be left in.
+pub(super) fn warning() -> Style {
+    Style::new().fg(WARNING)
 }
 
 pub(super) fn url() -> Style {

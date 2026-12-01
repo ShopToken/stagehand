@@ -21,17 +21,16 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Cell, Clear, List, ListState, Paragraph, Row, Table, TableState, Wrap},
 };
-use stagehand::deployment::{
-    self, DEFAULT_BRANCH, DEFAULT_NAME, Deployment, DeploymentUpdate, Status,
-};
+use stagehand::deployment::{self, DEFAULT_BRANCH, DEFAULT_NAME, Deployment, DeploymentUpdate};
+use stagehand::runner::Health;
 use stagehand::service::Service;
 use stagehand::{Store, proxy, runner, worktree};
 
 use super::{Action, edit_buffer, selected_style, theme};
 
 const POPUP_WIDTH: u16 = 60;
-/// Room for the longest status: `restarting` and its spinner.
-const STATUS_WIDTH: u16 = 12;
+/// Room for the longest status, such as `degraded 10/12`.
+const STATUS_WIDTH: u16 = 14;
 /// Most branches a picker shows at once.
 const PICKER_ROWS: u16 = 12;
 
@@ -292,6 +291,8 @@ struct ServiceRow {
 #[derive(Default)]
 pub(super) struct DeploymentsScreen {
     deployments: Vec<Deployment>,
+    /// How each deployment is really doing, in the same order.
+    health: Vec<Health>,
     services: Vec<Service>,
     /// The selected deployment's services.
     rows: Vec<ServiceRow>,
@@ -335,6 +336,11 @@ impl DeploymentsScreen {
         }
         self.deployments = store.deployment_list()?;
         self.services = store.service_list()?;
+        self.health = self
+            .deployments
+            .iter()
+            .map(|deployment| runner::health(store, deployment, &self.services))
+            .collect();
         keep_valid(&mut self.state, self.deployments.len());
 
         // A proxy port that can't be read only costs the URLs.
@@ -761,7 +767,7 @@ impl DeploymentsScreen {
                     Cell::from(deployment.ip.to_string()),
                     match self.job(&deployment.name, None) {
                         Some(job) => job.cell(),
-                        None => state_cell(deployment.status == Status::Running, selected),
+                        None => health_cell(self.health[index], selected),
                     },
                 ]);
                 highlighted(row, selected)
@@ -913,6 +919,17 @@ fn state_cell(running: bool, selected: bool) -> Cell<'static> {
         (false, true) => Cell::from("stopped"),
         (true, false) => Cell::from("running").style(theme::running()),
         (false, false) => Cell::from("stopped").style(theme::dim()),
+    }
+}
+
+/// A deployment's status cell. One whose services don't match it stands
+/// out, selected or not.
+fn health_cell(health: Health, selected: bool) -> Cell<'static> {
+    match health {
+        Health::Running => state_cell(true, selected),
+        Health::Stopped => state_cell(false, selected),
+        Health::Degraded { .. } => Cell::from(health.to_string()).style(theme::error()),
+        Health::Partial { .. } => Cell::from(health.to_string()).style(theme::warning()),
     }
 }
 
