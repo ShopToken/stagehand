@@ -101,9 +101,19 @@ pub enum DeploymentCommand {
     /// and its name in DEPLOYMENT_NAME.
     /// Each service runs in the checkout of its repo that has the
     /// deployment's branch; a worktree is created if there is none
-    Up { name: String },
+    Up {
+        name: String,
+        /// Start only these services [default: every service]
+        #[arg(value_name = "SERVICE")]
+        services: Vec<String>,
+    },
     /// Stop a deployment's services, leaving their dependencies running
-    Down { name: String },
+    Down {
+        name: String,
+        /// Stop only these services [default: every service]
+        #[arg(value_name = "SERVICE")]
+        services: Vec<String>,
+    },
 }
 
 fn parse_service_branch(text: &str) -> Result<(String, String), String> {
@@ -355,16 +365,34 @@ fn ensure_proxy(store: &Store) -> Result<()> {
     Ok(())
 }
 
-fn deployment_up(store: &Store, name: &str) -> Result<()> {
+/// The services called `names`, or every service when none is named.
+fn chosen_services(store: &Store, names: &[String]) -> Result<Vec<service::Service>> {
+    let mut services = store.service_list()?;
+    if names.is_empty() {
+        return Ok(services);
+    }
+    for name in names {
+        if !services.iter().any(|service| &service.name == name) {
+            bail!("no service named `{name}`");
+        }
+    }
+    services.retain(|service| names.contains(&service.name));
+    Ok(services)
+}
+
+/// Bring up `only` these services of the deployment, or all of them when
+/// none is named.
+fn deployment_up(store: &Store, name: &str, only: &[String]) -> Result<()> {
     let Some(deployment) = store.deployment_get(name)? else {
         bail!("no deployment named `{name}`");
     };
+    let chosen = chosen_services(store, only)?;
     runner::check_address(&deployment)?;
 
     // Each service runs in the checkout that has the deployment's branch
     // for it. All of them are found, or made, before anything is started.
     let mut services = Vec::new();
-    for service in store.service_list()? {
+    for service in chosen {
         let branch = deployment.branch(&service.name);
         let (checkout, origin) = worktree::ensure(store, &service, branch).with_context(|| {
             format!(
@@ -395,8 +423,11 @@ fn deployment_up(store: &Store, name: &str) -> Result<()> {
     }
 
     // Recorded before the first service starts, so a partly started
-    // deployment can still be brought down.
-    store.deployment_set_status(name, Status::Running)?;
+    // deployment can still be brought down. Starting only some services
+    // doesn't bring the deployment up, unless they were the last ones down.
+    if only.is_empty() {
+        store.deployment_set_status(name, Status::Running)?;
+    }
     let mut failures = 0;
     for (service, checkout) in &services {
         let log = runner::log_path(store, name, &service.name);
@@ -412,9 +443,16 @@ fn deployment_up(store: &Store, name: &str) -> Result<()> {
         }
     }
 
+    if !only.is_empty() {
+        runner::settle_status(store, name)?;
+    }
+
     let port = proxy::port(store)?;
     for route in proxy::routes(store)? {
-        if route.deployment == name {
+        let started = services
+            .iter()
+            .any(|(service, _)| service.name == route.service);
+        if route.deployment == name && started {
             println!("{}\t{}", route.url(port), route.upstream);
         }
     }
@@ -424,12 +462,14 @@ fn deployment_up(store: &Store, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn deployment_down(store: &Store, name: &str) -> Result<()> {
+/// Bring down `only` these services of the deployment, or all of them when
+/// none is named.
+fn deployment_down(store: &Store, name: &str, only: &[String]) -> Result<()> {
     let Some(deployment) = store.deployment_get(name)? else {
         bail!("no deployment named `{name}`");
     };
     let mut failures = 0;
-    for service in store.service_list()? {
+    for service in chosen_services(store, only)? {
         // A stop command runs where the service was started: the checkout
         // with its branch. Nothing is created to stop a service.
         let branch = deployment.branch(&service.name);
@@ -446,10 +486,17 @@ fn deployment_down(store: &Store, name: &str) -> Result<()> {
             }
         }
     }
+    if !only.is_empty() {
+        // Stopping only some services doesn't bring the deployment down,
+        // unless they were the last ones running.
+        runner::settle_status(store, name)?;
+    }
     if failures > 0 {
         bail!("{failures} services could not be stopped");
     }
-    store.deployment_set_status(name, Status::Stopped)?;
+    if only.is_empty() {
+        store.deployment_set_status(name, Status::Stopped)?;
+    }
     Ok(())
 }
 
@@ -516,8 +563,8 @@ pub fn deployment(store: &Store, command: DeploymentCommand) -> Result<()> {
             }
             println!("deleted {name}");
         }
-        DeploymentCommand::Up { name } => deployment_up(store, &name)?,
-        DeploymentCommand::Down { name } => deployment_down(store, &name)?,
+        DeploymentCommand::Up { name, services } => deployment_up(store, &name, &services)?,
+        DeploymentCommand::Down { name, services } => deployment_down(store, &name, &services)?,
     }
     Ok(())
 }

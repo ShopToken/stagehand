@@ -21,6 +21,8 @@ You can configure deployment service branches with:
 
 Once all branches are configured, use `stagehand deployment up default` to start a default local deployment
 
+To start or stop only some of a deployment's services, name them: `stagehand deployment up default foo-service` or `stagehand deployment down default foo-service bar-service`. The deployment counts as up once every service is running and as down once none is; in between its status shows as `degraded` or `partial`.
+
 To see the current state of a deployment run `stagehand deployment get <deployment_name>`
 
 Once running, a deployment is set up behind a reverse proxy and domain names are registered locally so you can visit services at urls like:

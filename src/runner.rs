@@ -287,6 +287,27 @@ pub fn health(store: &Store, deployment: &Deployment, services: &[Service]) -> H
     }
 }
 
+/// Bring the recorded status of the deployment called `name` in line with
+/// its services, after only some of them were started or stopped: running
+/// once every service is, stopped once none is, and otherwise left as it
+/// was (which [`health`] then shows as degraded or partial).
+pub fn settle_status(store: &Store, name: &str) -> Result<()> {
+    let services = store.service_list()?;
+    let running = services
+        .iter()
+        .filter(|service| self::running(store, name, &service.name).is_some())
+        .count();
+    if services.is_empty() {
+        return Ok(());
+    }
+    if running == services.len() {
+        store.deployment_set_status(name, Status::Running)?;
+    } else if running == 0 {
+        store.deployment_set_status(name, Status::Stopped)?;
+    }
+    Ok(())
+}
+
 /// Start `service` for `deployment` in the background, in `checkout`, unless
 /// it is already running. Fails if the command exits straight away.
 pub fn start(
@@ -647,6 +668,33 @@ mod tests {
 
         stop(&fx.store, &fx.deployment, &api, &api.repo, Output::Log)?;
         stop(&fx.store, &fx.deployment, &web, &web.repo, Output::Log)?;
+        Ok(())
+    }
+
+    #[test]
+    fn status_settles_once_every_service_or_none_is_running() -> Result<()> {
+        let fx = Fixture::new()?;
+        let update = || ServiceUpdate {
+            start: Some("sleep 30".into()),
+            ..Default::default()
+        };
+        let api = fx.service("api", update())?;
+        let web = fx.service("web", update())?;
+        let status = || -> Result<Status> {
+            settle_status(&fx.store, DEFAULT_NAME)?;
+            let deployment = fx.store.deployment_get(DEFAULT_NAME)?.expect("built in");
+            Ok(deployment.status)
+        };
+
+        // Some running: whatever was recorded stays.
+        start(&fx.store, &fx.deployment, &api, &api.repo)?;
+        assert_eq!(status()?, Status::Stopped);
+        start(&fx.store, &fx.deployment, &web, &web.repo)?;
+        assert_eq!(status()?, Status::Running);
+        stop(&fx.store, &fx.deployment, &api, &api.repo, Output::Log)?;
+        assert_eq!(status()?, Status::Running);
+        stop(&fx.store, &fx.deployment, &web, &web.repo, Output::Log)?;
+        assert_eq!(status()?, Status::Stopped);
         Ok(())
     }
 

@@ -1,8 +1,8 @@
 //! Deployments screen, the one the TUI opens on: a table of deployments
 //! with the selected one's services below it. Deployments are created
 //! through popups (a name, then a branch for each service), deleted, and
-//! brought up and down; from the lower pane a service's branch is changed
-//! and its log is shown.
+//! brought up and down; from the lower pane a service's branch is changed,
+//! it is started or stopped on its own, and its log is shown.
 //!
 //! Anything that starts or stops services runs as a `stagehand` command in
 //! the background, with a spinner in the status column while it works.
@@ -667,6 +667,24 @@ impl DeploymentsScreen {
                         self.mode = Mode::Logs(view);
                     }
                 }
+                KeyCode::Char(key @ ('u' | 'd')) => {
+                    let row = self.service_state.selected().and_then(|i| self.rows.get(i));
+                    if let (Some(row), Some(deployment)) = (row, self.selected()) {
+                        let (service, name) = (row.name.clone(), deployment.name.clone());
+                        let (command, verb, done) = match key {
+                            'u' => ("up", "starting", "up"),
+                            _ => ("down", "stopping", "down"),
+                        };
+                        self.start_job(
+                            store,
+                            &name,
+                            Some(&service),
+                            &["deployment", command, &name, &service],
+                            verb,
+                            format!("{service} is {done} in {name}"),
+                        );
+                    }
+                }
                 KeyCode::Enter => {
                     let row = self.service_state.selected().and_then(|i| self.rows.get(i));
                     let service =
@@ -789,7 +807,7 @@ impl DeploymentsScreen {
                 " n new · del delete · u up · d down · enter services · x settings · q quit "
             }
             (Mode::Browse, Focus::Services) => {
-                " ↑/↓ service · enter change branch · l logs · esc back "
+                " ↑/↓ service · u up · d down · enter change branch · l logs · esc back "
             }
             _ => "",
         };
